@@ -1,0 +1,71 @@
+# ============================================================
+#  灶台视觉温控系统 —— 版本控制忽略规则
+#  原则：只提交「源码 + 文档 + 配置基线」，产物与数据一律不提交。
+#  仓库根目录：tempcontrol/
+# ============================================================
+
+# ---------------- ESP-IDF 构建产物 ----------------
+# 两个固件工程各自独立构建，build/ 里是几百个 .obj/.a 和 elf/bin/map
+build/
+*.bin
+*.elf
+*.map
+*.hex
+
+# 组件管理器拉下来的第三方源码（由 dependencies.lock 固定版本，重新 build 会自动拉回）
+managed_components/
+# 注：dependencies.lock **要提交**，否则下次构建组件版本可能漂移
+
+# sdkconfig 是「本机 menuconfig 快照」，随机器/IDF 版本变化，不入库。
+# 配置基线在 sdkconfig.defaults —— 那才是要提交的东西。
+sdkconfig
+sdkconfig.old
+
+# ---------------- Python ----------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# ---------------- 录制数据 / 截图 ----------------
+# 默认保存目录在 ~/StoveVision/records，不在仓库内；
+# host/data 是开发时手动指定的保存根目录，里面有 mp4 与 csv
+host/data/
+*.mp4
+*.avi
+*.mkv
+
+# ---------------- 参考材料（第三方，体积大）----------------
+# SensorMaterial/video_stream_server 是原始参考工程（约 149MB，含自带 build 产物）；
+# 只有 温控协议.md 需要入库，所以逐个排除而不是整目录
+SensorMaterial/video_stream_server/
+SensorMaterial/**/build/
+SensorMaterial/**/managed_components/
+
+# ---------------- Agent / 工具目录 ----------------
+# .workbuddy 是本机 agent 的工作区与记忆，不属于项目源码
+.workbuddy/
+.cache/
+.claude/
+.codebuddy/
+
+# ---------------- 编辑器 / 系统 ----------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------- 本地临时文件 ----------------
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej

@@ -1,0 +1,212 @@
+menu "摄像头节点配置（ESP32-S3-CAM）"
+
+    menu "1. 设备与网络"
+        config APP_DEVICE_NAME
+            string "设备名称（用于蓝牙广播前缀）"
+            default "stove"
+            help
+                蓝牙广播名格式为  <设备名称>-XXXX（MAC 末两字节）。
+                同一空间内多台设备时请修改。
+                建议不超过 17 个字符：广播包上限 31 字节，名字超长时固件会自动降级
+                （把名字截断后挪到 scan response），设备仍可被识别，但名字会被截断。
+                上位机按广播里的服务 UUID 识别设备，改名不影响发现。
+
+        config APP_CTRL_PORT
+            int "控制通道 TCP 端口"
+            range 1024 65535
+            default 8888
+            help
+                设备作为 TCP 客户端主动连接上位机的这个端口。
+                上位机的监听端口必须与此一致（上位机侧默认同为 8888）。
+
+        config APP_VIDEO_PORT
+            int "视频通道 TCP 端口"
+            range 1024 65535
+            default 8889
+
+        config APP_WIFI_SSID
+            string "默认 WiFi SSID（首次烧录使用，之后以 NVS 为准）"
+            default "woio"
+
+        config APP_WIFI_PASSWORD
+            string "默认 WiFi 密码"
+            default "12348765"
+
+        config APP_HOST_IP
+            string "上位机静态 IP（设备主动连接的目标）"
+            default "10.246.1.195"
+            help
+                设备是 TCP 客户端，这里填上位机（PC）在局域网内的固定 IP，
+                必须与上位机实际监听的网卡地址一致。
+                一期不做自动发现：PC 换网段后需要重新配网或由上位机下发写入。
+
+        config APP_WIFI_MAX_RETRY
+            int "WiFi 连续连接失败阈值（超过则开启蓝牙配网）"
+            range 1 50
+            default 5
+
+        config APP_WIFI_RETRY_SLOW_SEC
+            int "蓝牙配网期间 WiFi 慢速重试间隔（秒）"
+            range 5 300
+            default 30
+
+        config APP_BLE_PROV_ENABLE
+            bool "启用蓝牙配网"
+            default y
+    endmenu
+
+    menu "2. 摄像头"
+
+        choice APP_CAM_SENSOR
+            prompt "摄像头模组"
+            default APP_CAM_SENSOR_SC030IOT
+            help
+                SC030IOT 仅支持 YUV422、无硬件 JPEG，固件使用 frame2jpg_cb()
+                软件编码。OV2640 支持硬件 JPEG，可在相同引脚上直出 JPEG。
+
+            config APP_CAM_SENSOR_SC030IOT
+                bool "SC030IOT (0.3MP, YUV422, 软件 JPEG)"
+            config APP_CAM_SENSOR_OV2640
+                bool "OV2640 (硬件 JPEG)"
+        endchoice
+
+        config APP_CAM_XCLK_HZ
+            int "XCLK 频率 (Hz)"
+            default 8000000
+            range 4000000 20000000
+
+        config APP_CAM_PIN_PWDN
+            int "PWDN GPIO (-1 = 不使用)"
+            default -1
+            range -1 48
+        config APP_CAM_PIN_RESET
+            int "RESET GPIO (-1 = 不使用)"
+            default -1
+            range -1 48
+        config APP_CAM_PIN_XCLK
+            int "XCLK GPIO"
+            default 15
+            range -1 48
+        config APP_CAM_PIN_SIOD
+            int "SCCB SDA GPIO"
+            default 4
+            range -1 48
+        config APP_CAM_PIN_SIOC
+            int "SCCB SCL GPIO"
+            default 5
+            range -1 48
+        config APP_CAM_PIN_D7
+            int "D7 GPIO"
+            default 16
+            range -1 48
+        config APP_CAM_PIN_D6
+            int "D6 GPIO"
+            default 17
+            range -1 48
+        config APP_CAM_PIN_D5
+            int "D5 GPIO"
+            default 18
+            range -1 48
+        config APP_CAM_PIN_D4
+            int "D4 GPIO"
+            default 12
+            range -1 48
+        config APP_CAM_PIN_D3
+            int "D3 GPIO"
+            default 10
+            range -1 48
+        config APP_CAM_PIN_D2
+            int "D2 GPIO"
+            default 8
+            range -1 48
+        config APP_CAM_PIN_D1
+            int "D1 GPIO"
+            default 9
+            range -1 48
+        config APP_CAM_PIN_D0
+            int "D0 GPIO"
+            default 11
+            range -1 48
+        config APP_CAM_PIN_VSYNC
+            int "VSYNC GPIO"
+            default 6
+            range -1 48
+        config APP_CAM_PIN_HREF
+            int "HREF GPIO"
+            default 7
+            range -1 48
+        config APP_CAM_PIN_PCLK
+            int "PCLK GPIO"
+            default 13
+            range -1 48
+
+        config APP_CAM_HFLIP
+            bool "水平镜像"
+            default n
+        config APP_CAM_VFLIP
+            bool "垂直翻转（多数模组需要）"
+            default y
+
+        choice APP_CAM_FRAMESIZE
+            prompt "采集分辨率"
+            default APP_CAM_FRAMESIZE_QVGA
+            help
+                SC030IOT 为 0.3MP 模组，超过 VGA 无意义。
+                增大分辨率会显著拉高软件 JPEG 耗时。
+
+            config APP_CAM_FRAMESIZE_QQVGA
+                bool "160x120 (QQVGA)"
+            config APP_CAM_FRAMESIZE_QVGA
+                bool "320x240 (QVGA)"
+            config APP_CAM_FRAMESIZE_CIF
+                bool "400x296 (CIF)"
+            config APP_CAM_FRAMESIZE_VGA
+                bool "640x480 (VGA)"
+        endchoice
+
+        config APP_CAM_JPEG_QUALITY
+            int "JPEG 质量 (0 最佳 ~ 63 最差)"
+            range 6 40
+            default 10
+
+        config APP_MASTER_FPS
+            int "统一采集帧率 FPS（采集 / 视频发送 / 遥测基准）"
+            range 1 30
+            default 15
+            help
+                全链路唯一帧率基准。采集任务按此节拍取帧，
+                视频发送与上位机显示/录制均以此为准，
+                上位机界面同时显示"配置 FPS"与"实际 FPS"。
+    endmenu
+
+
+    menu "3. 运行参数"
+
+        config APP_TELEMETRY_HZ
+            int "遥测推送频率 (Hz)"
+            range 1 50
+            default 10
+
+        config APP_LOG_RING_SIZE
+            int "设备侧日志环形缓冲条数"
+            range 16 256
+            default 64
+    endmenu
+
+    menu "4. 调试"
+
+        choice APP_LOG_LEVEL
+            prompt "日志级别"
+            default APP_LOG_LEVEL_INFO
+            config APP_LOG_LEVEL_ERROR
+                bool "Error"
+            config APP_LOG_LEVEL_WARN
+                bool "Warn"
+            config APP_LOG_LEVEL_INFO
+                bool "Info"
+            config APP_LOG_LEVEL_DEBUG
+                bool "Debug"
+        endchoice
+    endmenu
+
+endmenu

@@ -1,0 +1,90 @@
+/*
+ * app_state —— 全设备唯一运行时状态 + 日志环形缓冲 + 事件广播
+ *
+ * 生产者：video_srv / wifi_mgr / ble_prov（本节点无温控外设）
+ * 消费者：ctrl_srv（组遥测、推日志、推事件）
+ * 所有访问经内部互斥保护，调用者只拿快照。
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "esp_err.h"
+#include "sdkconfig.h"
+
+#define APP_LOG_MODULE_LEN 12
+#define APP_LOG_MSG_LEN    96
+
+typedef struct {
+    uint32_t seq;
+    uint32_t uptime_ms;
+    uint8_t  level;                 /* 0=E 1=W 2=I 3=D */
+    char     module[APP_LOG_MODULE_LEN];
+    char     msg[APP_LOG_MSG_LEN];
+} app_log_item_t;
+
+typedef struct {
+    /* 视频 */
+    float    fps_actual;
+    uint16_t cfg_fps;
+    uint32_t drop_count;
+    uint32_t send_err;
+    uint32_t frames_sent;
+    /* 链路 */
+    bool     wifi_connected;
+    bool     host_online;
+    bool     ble_active;
+    bool     video_client;
+    int8_t   rssi;
+    char     ip[16];
+    char     ssid[33];
+    /* 时间 */
+    uint32_t uptime_ms;
+    uint32_t boot_ms;
+    uint32_t unix_ms;
+    bool     time_synced;
+} app_state_t;
+
+esp_err_t app_state_init(void);
+
+void app_state_get(app_state_t *out);
+
+/* 单项更新（内部加锁） */
+void app_state_set_fps(float fps);
+void app_state_set_cfg_fps(uint16_t fps);
+void app_state_inc_drop(void);
+void app_state_inc_send_err(void);
+void app_state_inc_frames_sent(void);
+void app_state_set_wifi(bool connected, const char *ip, const char *ssid, int8_t rssi);
+void app_state_set_host_online(bool online);
+void app_state_set_ble(bool active);
+void app_state_set_video_client(bool connected);
+
+/* 时间同步：用上位机时间校准本地 unix_ms 偏移 */
+void     app_state_time_sync(uint64_t host_unix_ms);
+uint64_t app_state_unix_ms(void);
+uint32_t app_state_boot_ms(void);   /* 单调，用于视频 PTS 与 CSV 对齐 */
+
+/* ---------------- 日志 ---------------- */
+void app_log_push(uint8_t level, const char *module, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+/* 取出 seq 之后的新日志，最多 max 条；返回实际条数 */
+int  app_log_drain(uint32_t since_seq, app_log_item_t *out, int max, uint32_t *next_seq);
+
+/* ---------------- 事件 ---------------- */
+#define APP_EVENT_F_CFG     (1u << 2)
+#define APP_EVENT_F_BLE     (1u << 3)
+#define APP_EVENT_F_WIFI    (1u << 4)
+
+void     app_event_raise(uint32_t flags);
+uint32_t app_event_take(void);      /* 读取并清零 */
+
+#define LOG_LEVEL_E 0
+#define LOG_LEVEL_W 1
+#define LOG_LEVEL_I 2
+#define LOG_LEVEL_D 3
+
+#define APP_LOGE(mod, fmt, ...) do { app_log_push(LOG_LEVEL_E, mod, fmt, ##__VA_ARGS__); } while (0)
+#define APP_LOGW(mod, fmt, ...) do { app_log_push(LOG_LEVEL_W, mod, fmt, ##__VA_ARGS__); } while (0)
+#define APP_LOGI(mod, fmt, ...) do { app_log_push(LOG_LEVEL_I, mod, fmt, ##__VA_ARGS__); } while (0)
+#define APP_LOGD(mod, fmt, ...) do { app_log_push(LOG_LEVEL_D, mod, fmt, ##__VA_ARGS__); } while (0)

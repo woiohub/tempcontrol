@@ -1,0 +1,161 @@
+menu "温控节点配置（ESP32-WROOM-32）"
+
+    menu "1. 设备与网络"
+        config APP_DEVICE_NAME
+            string "设备名称（用于蓝牙广播前缀）"
+            default "stove-heat"
+            help
+                蓝牙广播名格式为  <设备名称>-XXXX（MAC 末两字节）。
+                与摄像头节点同时在线时，靠前缀与能力位区分两台设备。
+                建议不超过 17 个字符：广播包上限 31 字节，超长会被截断。
+
+        config APP_CTRL_PORT
+            int "控制通道 TCP 端口"
+            range 1024 65535
+            default 8888
+            help
+                设备作为 TCP 客户端主动连接上位机的这个端口。
+                上位机的监听端口必须与此一致（上位机侧默认同为 8888）。
+
+        config APP_WIFI_SSID
+            string "默认 WiFi SSID（首次烧录使用，之后以 NVS 为准）"
+            default "woio"
+
+        config APP_WIFI_PASSWORD
+            string "默认 WiFi 密码"
+            default "12348765"
+
+        config APP_HOST_IP
+            string "上位机静态 IP（设备主动连接的目标）"
+            default "10.246.1.195"
+            help
+                设备是 TCP 客户端，这里填上位机（PC）在局域网内的固定 IP，
+                必须与上位机实际监听的网卡地址一致。
+                不做自动发现：PC 换网段后需要重新配网或由上位机下发写入。
+
+        config APP_WIFI_MAX_RETRY
+            int "WiFi 连续连接失败阈值（超过则开启蓝牙配网）"
+            range 1 50
+            default 5
+
+        config APP_WIFI_RETRY_SLOW_SEC
+            int "蓝牙配网期间 WiFi 慢速重试间隔（秒）"
+            range 5 300
+            default 30
+
+        config APP_BLE_PROV_ENABLE
+            bool "启用蓝牙配网"
+            default y
+    endmenu
+
+    menu "2. 灶台温控串口"
+
+        config APP_HEATER_UART_PORT
+            int "UART 端口号"
+            range 0 2
+            default 2
+
+        config APP_HEATER_UART_TX_GPIO
+            int "UART TX GPIO"
+            default 17
+            range -1 39
+            help
+                ESP32-WROOM-32：避开 6-11（SPI Flash）与 UART0 控制台（默认 1/3）。
+                17/16 是普通 GPIO，接线方便。
+
+        config APP_HEATER_UART_RX_GPIO
+            int "UART RX GPIO"
+            default 16
+            range -1 39
+            help
+                同 TX 的禁用引脚列表。默认 TX=17 / RX=16（WROOM-32 的普通 GPIO）。
+                不要把 TX/RX 接到 UART0 控制台引脚（GPIO1/GPIO3），
+                那样日志与 panic 文本会一起消失。
+
+        config APP_HEATER_UART_BAUD
+            int "波特率"
+            default 9600
+            range 1200 921600
+
+        choice APP_HEATER_RX_LAYOUT
+            prompt "接收帧布局（协议文档存在 9 字节短帧与含 NTC 的长帧两种描述）"
+            default APP_HEATER_RX_LAYOUT_AUTO
+            help
+                SHORT : 固定 9 字节，byte8 为校验；byte7 是温度（摄氏度）。
+                EXT   : 固定 20 字节，byte17/18 为 NTC 高低字节，byte19 为校验。
+                AUTO  : 同步到 0xBB 0x09 后依次尝试两种布局，取校验通过者。
+
+                2026-11-04 真机抓包（E-036）：该模块只发 9 字节帧，且 byte7 携带
+                摄氏度温度、byte6 检火位恒为 0x00。换模块前建议固定为 SHORT。
+
+            config APP_HEATER_RX_LAYOUT_AUTO
+                bool "自动识别"
+            config APP_HEATER_RX_LAYOUT_SHORT
+                bool "9 字节短帧"
+            config APP_HEATER_RX_LAYOUT_EXT
+                bool "20 字节扩展帧"
+        endchoice
+
+        config APP_HEATER_CKSUM_SKIP_HEADER
+            bool "校验和计算跳过帧头字节 (byte0)"
+            default n
+            help
+                默认按 TempCommCheckSum(pData, len) 语义对帧首到校验字节前
+                全部字节求和。若实测发现厂商实现跳过 0xBB/0xCC 帧头，
+                打开本项即可。
+
+        config APP_HEATER_SHORT_TEMP_BYTE
+            int "9 字节帧中温度所在的字节下标"
+            range 2 7
+            default 7
+            help
+                实测模块（2026-11-04）：BB 09 <档位> 00 00 00 00 <温度> <cksum>，
+                温度在 byte7，**单位直接是摄氏度**，1 字节量程 0~255。
+                换模块后若温度位置变化，只改这里，不用改解析代码。
+                （该字节仅对 9 字节帧生效；20 字节帧取 byte17/18 的原始值。）
+
+                注意：固件只把这个字节原样上抛，量程饱不饱和、回绕怎么处理、
+                多少度算有火，全部由上位机判断（E-036）。
+
+        # 这里不再有 NTC 参数与温度标定增益/偏移：
+        # 换算属于"判断"，全部在上位机（device_state.py）。
+        # 设备侧留一份用不上的标定参数只会误导使用者去调它（E-052）。
+    endmenu
+    menu "3. 运行参数"
+
+        config APP_TELEMETRY_HZ
+            int "遥测推送频率 (Hz)"
+            range 1 50
+            default 10
+
+        config APP_LOG_RING_SIZE
+            int "设备侧日志环形缓冲条数"
+            range 16 256
+            default 64
+    endmenu
+
+    menu "4. 调试"
+
+        choice APP_LOG_LEVEL
+            prompt "日志级别"
+            default APP_LOG_LEVEL_INFO
+            config APP_LOG_LEVEL_ERROR
+                bool "Error"
+            config APP_LOG_LEVEL_WARN
+                bool "Warn"
+            config APP_LOG_LEVEL_INFO
+                bool "Info"
+            config APP_LOG_LEVEL_DEBUG
+                bool "Debug"
+        endchoice
+
+        config APP_UART_SNIFF_MAX
+            int "串口抓包缓冲区字节数"
+            range 64 256
+            default 128
+            help
+                上位机可通过 UART_SNIFF_START 指令让设备把原始串口字节
+                透传上来，用于确认帧长与校验算法。
+    endmenu
+
+endmenu
