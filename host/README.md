@@ -26,7 +26,15 @@ pip install -r requirements.txt
 python main.py
 ```
 
-依赖：`PySide6>=6.6,<6.9`、`av`（MP4 编码，wheel 自带 ffmpeg）、`Pillow`（JPEG→帧）、`bleak`（蓝牙配网）。
+依赖：`PySide6>=6.6,<6.9`、`av`（MP4 编码，wheel 自带 ffmpeg）、`Pillow`（JPEG→帧）、
+`bleak`（蓝牙配网）、`opencv-python`（本机 USB 摄像头，附带 `numpy`）。
+**只用 ESP32-CAM 也必须装全**——`bridge.py` 启动时会无条件导入 `usb_camera`（E-059）。
+
+增删代码里的第三方 import 后跑一次依赖自检（静态比对 `requirements.txt` 与实际 import）：
+
+```bash
+PYTHONPATH=. python tests/test_requirements.py
+```
 
 - 首次监听 Windows 会弹「是否允许访问网络」，**必须允许**，否则设备永远连不进来（E-023）。
 - PySide6 **不要升到 6.9+**：`RecordDialog` 自绘 header 依赖 `Popup.implicitHeight` 的当前行为（E-035）。
@@ -73,6 +81,9 @@ PYTHONPATH=. D:/Anaconda/envs/expe/python.exe -m unittest discover -s tests
 # 断言式脚本逐个跑
 for f in tests/test_*.py; do PYTHONPATH=. D:/Anaconda/envs/expe/python.exe -u "$f"; done
 
+# 全功能端到端回归（模拟两台设备，不需要硬件；改完联网/录制/蓝牙必跑）
+PYTHONPATH=. D:/Anaconda/envs/expe/python.exe -u tests/test_full_function.py
+
 # QML 离屏冒烟（改界面必跑）
 PYTHONPATH=. D:/Anaconda/envs/expe/python.exe tests/qml_smoke.py
 
@@ -85,6 +96,7 @@ PYTHONPATH=. D:/Anaconda/envs/expe/python.exe tests/theme_shots.py
 
 | 测试 | 守什么 |
 |---|---|
+| `test_full_function.py` | **16 项端到端**：默认视频源 / 自动监听双设备 / 两台设备互不干扰 / 蓝牙 UUID 与扫描兜底 / 录制视频+帧率+温度且时间轴不压缩 / 端口独占 |
 | `test_protocol.py` | 包头 CRC、TLV、视频帧头 u32 时间戳还原 |
 | `test_net_client.py` | 真实端口 + 假设备连入：握手/心跳/遥测、同角色互斥、空闲超时 |
 | `test_device_state.py` | 温度换算、回绕饱和、检火推断、`level_cmd` vs 回显 |
@@ -120,7 +132,7 @@ host/
 │   ├── core/            protocol / net_client（会话表）/ device_state / safety
 │   │                    recorder / paths / usb_camera / config_store / log_service / ble_*
 │   └── ui/qml/          Main.qml（含主题令牌 th）+ components/
-├── tests/               11 个测试脚本 + qml_smoke.py + theme_shots.py
+├── tests/               12 个测试脚本（含 16 项端到端回归）+ qml_smoke.py + theme_shots.py
 └── docs/                架构设计 / 接口设计 / 配置 / 故障排查
 ```
 
@@ -133,6 +145,7 @@ host/
 | QSettings 键、端口与防火墙、主题令牌 | `docs/配置.md` |
 | 卡顿、录制失败、画面跳变、连不上 | `docs/故障排查.md` |
 | 两端之间的全局契约 | `../docs/接口设计文档.md` |
+| 版本回退后的功能体检结论、修复清单与现场自查 | `../docs/上位机功能检查报告.md` |
 
 ## 9. 维护约定
 

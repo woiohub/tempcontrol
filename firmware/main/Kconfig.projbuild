@@ -209,4 +209,54 @@ menu "摄像头节点配置（ESP32-S3-CAM）"
         endchoice
     endmenu
 
+    menu "5. 自动配网触发与配网指示灯"
+
+        config APP_PROV_HOST_TIMEOUT_SEC
+            int "上位机连续不可达多久后自动开启蓝牙配网 (秒)"
+            default 15
+            range 0 3600
+            help
+                控制通道已启动却持续连不上上位机（典型：WiFi 未变、PC 换 IP 或关机）时，
+                等待该秒数后自动开启蓝牙配网。0 = 关闭自动触发。
+                计时从拿到本机 IP、控制通道启动开始；连上即清零，一次失联周期只触发一次。
+                摄像头节点默认 15 s，比温控节点（30 s）更快，因为视频链路断流更显眼。
+
+        config APP_PROV_LED_GPIO
+            int "配网指示灯：板载 LED 的 GPIO"
+            default 2
+            range 0 48
+            help
+                仅在蓝牙配网开启期间闪烁，配网关闭后熄灭。默认 GPIO2（多数 ESP32-S3
+                开发板的普通板载 LED）。必须按实物核对：若板载是 WS2812 可寻址 RGB
+                （如 DevKitC-1 的 GPIO48），普通电平翻转点不亮，需要外接普通 LED。
+                请避开本工程摄像头已占用的 4-18、控制台 43/44、USB 19/20、
+                Flash 26-32、PSRAM 33-37。
+
+        config APP_PROV_LED_ACTIVE_LOW
+            bool "配网指示灯低电平点亮"
+            default n
+            help
+                多数 ESP32-S3 开发板板载 LED 高电平点亮（默认不勾选）；
+                若你的板子是低电平点亮，勾选此项。
+
+        config APP_PROV_LED_BLINK_HZ
+            int "蓝牙配网期间 LED 闪烁频率 (Hz)"
+            default 3
+            range 1 20
+            help
+                只要蓝牙配网开启，板载 LED 就以该频率闪烁（默认 3 Hz）。
+                半周期 = 1000 / (2 * 频率) 毫秒，受 FreeRTOS tick 取整影响有微小偏差；
+                配网关闭后立即熄灭，不留常亮。
+
+        config APP_PROV_HOLD_SEC
+            int "配网触发后蓝牙最长保持多少秒（0 = 一直保持）"
+            range 0 86400
+            default 600
+            help
+                自动兜底开的配网不再被「WiFi 连上」事件关掉，否则刚开就被关等于没开。
+                这是「最长」保持：上位机在配网期间恢复时，设备连续 1 s 在线就会
+                提前退出配网并熄灭 LED，无需等满本时长。NimBLE 常驻占内存，超时后回收。
+                写入配置成功即刻生效，无需等待超时或重启。
+    endmenu
+
 endmenu

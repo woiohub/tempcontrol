@@ -38,6 +38,8 @@ static uint8_t  s_own_addr_type;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_running;
 static char     s_last_error[64];
+static char     s_reason[64];                 /* 本次配网触发原因，写进 note= */
+static ble_prov_applied_cb_t s_applied_cb;   /* 写入成功后通知上层热更新双通道目标 */
 
 static char s_name[24];
 
@@ -59,11 +61,12 @@ static int build_status_text(char *out, size_t cap)
     app_state_t st;
     app_state_get(&st);
     return snprintf(out, cap,
-                    "state=%s\nip=%s\nssid=%s\nrssi=%d\nfw=%u.%u.%u\nerr=%s\n",
+                    "state=%s\nip=%s\nssid=%s\nrssi=%d\nfw=%u.%u.%u\nerr=%s\nnote=%s\n",
                     st.wifi_connected ? "wifi_connected" : "wifi_down",
                     st.ip, st.ssid, st.rssi,
                     APP_FW_MAJOR, APP_FW_MINOR, APP_FW_PATCH,
-                    s_last_error[0] ? s_last_error : "-");
+                    s_last_error[0] ? s_last_error : "-",
+                    s_reason[0] ? s_reason : "wifi_fail_or_unconfigured");
 }
 
 /* 行式 key=value 解析；成功返回 ESP_OK */
@@ -155,6 +158,16 @@ static esp_err_t apply_config_text(const char *text)
     }
 
     APP_LOGI(TAG, "配网写入成功 ssid='%s' host='%s'", ssid, host);
+    /* 关键：把新 host/ctrl/video 推给控制与视频两条通道热更新。
+     * 旧实现只重连 WiFi，两条通道仍持有启动时的旧 IP，于是「配网明明写成功了，
+     * 设备却永远连不上新上位机」。用回调而不是直接 include 两个 srv 头文件，
+     * 避免 ble_prov → ctrl_srv / video_srv 的组件耦合。 */
+    app_config_t now;
+    app_config_snapshot(&now);
+    if (s_applied_cb) {
+        s_applied_cb(now.host_ip, now.ctrl_port, now.video_port);
+    }
+
     /* 网络栈在 app_main 启动时就已初始化，这里只切凭据并发起连接 */
     wifi_mgr_connect(ssid, pass);
     snprintf(s_last_error, sizeof(s_last_error), "-");
@@ -327,6 +340,21 @@ static void host_task(void *param)
 }
 
 /* ---------------- 对外 ---------------- */
+void ble_prov_set_applied_cb(ble_prov_applied_cb_t cb)
+{
+    s_applied_cb = cb;
+}
+
+void ble_prov_set_reason(const char *reason)
+{
+    if (!reason || !reason[0]) {
+        s_reason[0] = '\0';
+        return;
+    }
+    snprintf(s_reason, sizeof(s_reason), "%s", reason);
+    APP_LOGI(TAG, "本次配网触发原因：%s", s_reason);
+}
+
 esp_err_t ble_prov_start(void)
 {
     if (s_running) return ESP_OK;

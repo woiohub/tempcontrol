@@ -1,5 +1,18 @@
 # 上位机依赖（Python 3.10+）
+#   python -m pip install -r requirements.txt
+#
+# 清单与代码的一致性：app/ 下共 5 个第三方顶层包
+#   PySide6 / av / PIL / bleak / cv2
+# 增删 import 时同步改这里，否则现场 pip install 成功、python main.py 却起不来。
+
 PySide6>=6.6,<6.9
 av>=12.0
 Pillow>=10.0
 bleak>=0.21
+
+# 本机 USB 摄像头源（app/core/usb_camera.py 的 import cv2）。
+# **只用 ESP32-CAM 也必须装**：bridge.py 启动时会无条件 import usb_camera 模块，
+# 缺了它连主界面都进不去。cv2 会附带安装 numpy。
+# 用标准版而不是 opencv-python-headless：Windows 上需要 MSMF / DSHOW 视频后端，
+# headless 版缺后端会退化到 CAP_ANY，触发本机没编 libavdevice 的 FFMPEG 兜底（E-057）。
+opencv-python>=4.8,<5

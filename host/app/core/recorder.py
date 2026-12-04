@@ -1,9 +1,14 @@
-"""录制服务：MP4（PyAV，PTS 用设备时间戳）+ CSV（带时区毫秒时间戳）。
+"""录制服务：MP4（PyAV，PTS 用本机帧到达时间）+ CSV（带时区毫秒时间戳）。
 
 时间对齐策略
-- 视频帧的 PTS 取「设备单调时钟 ms - 首帧设备时钟」，因此变帧率视频的真实节奏得以保留；
-- CSV 同时写 t_device_ms 与本地 ISO8601（含毫秒+时区），两路靠同一个设备时钟对齐；
-- 编码器跟不上时丢去旧帧并计数，日志里明确记录，绝不静默。
+- **视频帧 PTS 只用「帧到达本机的时间」**（毫秒墙钟 - 首帧墙钟）。
+  设备 `boot_ms` 与 USB 采集线程 `boot_ms` 是两套基准，换源/线程重启会清零，
+  混用必然出现重复/倒退的 pts，muxer 直接 `returned 22`（EINVAL）。
+  又因为 `stream.time_base` 会被 muxer 改写成 1/16000，喂帧时基必须用固定常量
+  1/1000，读 `stream.time_base` 会让整段录像被压缩成十几倍速（E-055）。
+- CSV 同时写 t_device_ms 与本地 ISO8601（含毫秒+时区）；
+- 编码器跟不上时丢去旧帧并计数，日志里明确记录，绝不静默；
+- 单帧编码/封装失败只跳过这一帧，不让一个坏包带走整段录制。
 
 线程模型
 - 采集/网络线程只做 push_*（非阻塞，队列满则丢旧）；
@@ -21,6 +26,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Deque, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal
@@ -48,11 +54,15 @@ class RecordOptions:
     quality: int = 23
 
 
+_PTS_TIME_BASE = Fraction(1, 1000)
+
+
 @dataclass
 class _FrameItem:
     jpeg: bytes
     boot_ms: int
     unix_ms: int
+    wall_ms: int = 0        # 帧到达本机的墙钟毫秒，PTS 唯一基准
 
 
 @dataclass
@@ -108,8 +118,9 @@ class Recorder(QObject):
         self.rows_written = 0
         self.size_bytes = 0
         self._start_time = 0.0
-        self._first_boot_ms: Optional[int] = None
-        self._last_boot_ms = 0
+        self._first_wall_ms: Optional[int] = None
+        self._last_pts = 0
+        self._encode_warned = False
 
     # ------------------------------------------------------------ 状态
     @property
@@ -157,7 +168,9 @@ class Recorder(QObject):
         self.frames_dropped = 0
         self.rows_written = 0
         self.size_bytes = 0
-        self._first_boot_ms = None
+        self._first_wall_ms = None
+        self._last_pts = 0
+        self._encode_warned = False
         self._start_time = time.time()
         with self._lock:
             self._frames.clear()
@@ -185,7 +198,8 @@ class Recorder(QObject):
             if len(self._frames) >= self.MAX_FRAME_QUEUE:
                 self._frames.popleft()
                 self.frames_dropped += 1
-            self._frames.append(_FrameItem(jpeg, boot_ms, unix_ms))
+            self._frames.append(_FrameItem(jpeg, boot_ms, unix_ms,
+                                           int(time.time() * 1000)))
         self._wake.set()
 
     def push_telemetry(self, st) -> None:
@@ -328,14 +342,16 @@ class Recorder(QObject):
         stream.width = w
         stream.height = h
         stream.pix_fmt = "yuv420p"
-        from fractions import Fraction
-        stream.time_base = Fraction(1, 1000)
+        stream.time_base = _PTS_TIME_BASE
         # **编码器时基也必须设成 1/1000**，只设 stream.time_base 是不够的：
         # `add_stream(codec, rate=15)` 让编码器内部仍是 1/15，喂毫秒 pts 时会被量化成
         # 0,0,0,0,0,1,1…，出现重复 dts，mux 直接报
         # `Invalid argument: 'xxx.mp4' returned 22`（EINVAL），而且**前几帧还能写进去**，
         # 现场表现成"录制开始几帧后失败"，很容易误判成路径或编码器问题（E-049）。
-        stream.codec_context.time_base = Fraction(1, 1000)
+        #
+        # 注意：stream.time_base 之后会被 muxer 改写成 1/16000（mp4），所以喂帧时
+        # 必须用下面这个固定常量，绝不能再读 stream.time_base。
+        stream.codec_context.time_base = _PTS_TIME_BASE
         if self._opts.quality and stream.codec_context.name == "libx264":
             try:
                 stream.codec_context.options = {
@@ -349,26 +365,32 @@ class Recorder(QObject):
         return container, stream
 
     def _encode(self, container, stream, item: _FrameItem) -> None:
-        if self._first_boot_ms is None:
-            self._first_boot_ms = item.boot_ms
-        pts = max(0, item.boot_ms - self._first_boot_ms)
-        if pts <= self._last_boot_ms and self.frames_written > 0:
-            pts = self._last_boot_ms + 1        # 保证严格递增，避免编码器拒绝
-        self._last_boot_ms = pts
+        # PTS 基准是「帧到达本机」的墙钟：ESP32-CAM 的 boot_ms 与 USB 采集线程的
+        # boot_ms 不是同一套时钟，换源或线程重启就清零，混用会出重复/倒退 pts。
+        wall = item.wall_ms or int(time.time() * 1000)
+        if self._first_wall_ms is None:
+            self._first_wall_ms = wall
+        pts = max(0, wall - self._first_wall_ms)
+        if pts <= self._last_pts and self.frames_written > 0:
+            pts = self._last_pts + 1            # 保证严格递增，避免编码器拒绝
 
         try:
             img = Image.open(BytesIO(item.jpeg)).convert("RGB")
-        except Exception:
+            if (img.width, img.height) != (stream.width, stream.height):
+                img = img.resize((stream.width, stream.height))
+            vf = av.VideoFrame.from_image(img)
+            vf.pts = pts
+            vf.time_base = _PTS_TIME_BASE      # 不能用 stream.time_base（会被 muxer 改写）
+            for pkt in stream.encode(vf):
+                container.mux(pkt)
+        except Exception as exc:
+            # 一帧坏包只丢这一帧。让单帧异常冒到 _run() 会带走整段录制。
             self.frames_dropped += 1
+            if not self._encode_warned:
+                self._encode_warned = True
+                self.logLine.emit("WARN", f"有帧编码/封装失败，已跳过该帧：{exc}")
             return
-        if (img.width, img.height) != (stream.width, stream.height):
-            img = img.resize((stream.width, stream.height))
-
-        vf = av.VideoFrame.from_image(img)
-        vf.pts = pts
-        vf.time_base = stream.time_base
-        for pkt in stream.encode(vf):
-            container.mux(pkt)
+        self._last_pts = pts
         self.frames_written += 1
 
     def _row_to_csv(self, row: _RowItem) -> list:

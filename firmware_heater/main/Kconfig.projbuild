@@ -158,4 +158,50 @@ menu "温控节点配置（ESP32-WROOM-32）"
                 透传上来，用于确认帧长与校验算法。
     endmenu
 
+    menu "5. 自动配网触发与配网指示灯"
+
+        config APP_PROV_HOST_TIMEOUT_SEC
+            int "上位机连续不可达多久后自动开启蓝牙配网 (秒)"
+            default 30
+            range 0 3600
+            help
+                 控制通道已启动却持续连不上上位机（典型：WiFi 未变、PC 换 IP）时，
+                 等待该秒数后自动开启蓝牙配网。0 = 关闭自动触发。
+                 计时从拿到本机 IP、控制通道启动开始；连上即清零，一次失联周期只触发一次。
+
+        config APP_PROV_LED_GPIO
+            int "配网指示灯：板载 LED 的 GPIO"
+            default 2
+            range 0 33
+            help
+                仅在蓝牙配网开启期间闪烁，配网关闭后熄灭。
+                经典 ESP32 开发板默认 GPIO2 为板载 LED；请避开 6-11 (Flash) / 1,3 (控制台) /
+                16,17 (本工程 UART2) / 34-39 (仅输入)。
+
+        config APP_PROV_LED_ACTIVE_LOW
+            bool "配网指示灯低电平点亮"
+            default n
+            help
+                大多数 ESP32 开发板板载 LED 高电平点亮（默认不勾选）；
+                若你的板子是低电平点亮，勾选此项。
+
+        config APP_PROV_LED_BLINK_HZ
+            int "蓝牙配网期间 LED 闪烁频率 (Hz)"
+            default 3
+            range 1 20
+            help
+                只要蓝牙配网开启，板载 LED 就以该频率闪烁（默认 3 Hz）。
+                半周期 = 1000 / (2 * 频率) 毫秒，受 FreeRTOS tick 取整影响有微小偏差；
+                配网关闭后立即熄灭，不留常亮。
+
+        config APP_PROV_HOLD_SEC
+            int "触发后蓝牙配网保持多少秒（0 = 一直保持到写入配置）"
+            range 0 86400
+            default 600
+            help
+                超时触发的配网不再被「WiFi 连上」事件关掉，否则刚开
+                就被关等于没开。但 NimBLE 常驻会占内存，超时后自动回收。
+                写入配置成功即刻生效，无需等待超时或重启。
+    endmenu
+
 endmenu

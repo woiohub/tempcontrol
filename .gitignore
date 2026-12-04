@@ -69,3 +69,17 @@ desktop.ini
 *.bak
 *.orig
 *.rej
+
+# ---------------- 打包产物（pyside6-deploy / Nuitka）----------------
+# host/ 下执行 pyside6-deploy 会生成一个 100MB+ 的单文件 exe 与 Nuitka 中间目录，
+# 都不该进仓库（源码在 app/，用的时候自己打）
+*.exe
+pysidedeploy.spec
+*.build/
+*.dist/
+*.onefile-build/
+
+# ---------------- 其他 ----------------
+minimal_host/
+SensorMaterial/
+StoveVision*

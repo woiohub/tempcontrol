@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import os
 import socket
 import threading
 import time
@@ -28,6 +29,21 @@ from typing import Dict, Optional
 from PySide6.QtCore import QObject, QThread, Signal
 
 from . import protocol as P
+
+
+def _addr_in_use(exc: OSError) -> bool:
+    """bind 失败是不是「端口已被别的进程占用」。
+
+    不同路径抛出的错误码形态不一样，只认一种就会漏掉提示：
+      - Windows asyncio → OSError [Errno 10048]（errno=10048，winerror 通常没有）
+      - Windows 原生 socket → WinError 10048（winerror=10048，errno 可能为 None）
+      - Linux → errno.EADDRINUSE = 98；macOS/BSD → 48
+    漏掉提示时日志只写「监听失败」，现场看不出「双开/残留进程」这个真正的原因
+    （E-054：设备串口日志说连上了，当前窗口却没数据）。
+    """
+    if getattr(exc, "winerror", None) == 10048:
+        return True
+    return getattr(exc, "errno", None) in (48, 98, 10048)
 
 ACK_TIMEOUT = 0.8
 ACK_RETRY = 2
@@ -314,12 +330,15 @@ class ControlServer(QObject):
             bind = self._bind
             port = self._port
             try:
-                server = await asyncio.start_server(self._handle, bind, port)
+                # Windows 上 asyncio 默认 reuse_address=False（只有 posix 才默认 True），
+                # 显式写出来是为了让"端口被别的实例占着"必定报错，而不是静默共听。
+                kw = {"reuse_address": False} if os.name == "nt" else {}
+                server = await asyncio.start_server(self._handle, bind, port, **kw)
             except OSError as exc:
                 # 端口被占用 / 权限不足 / 地址不可用：说清是哪一种，别只说"失败"
                 hint = ""
-                if getattr(exc, "winerror", None) == 10048 or getattr(exc, "errno", None) == 98:
-                    hint = "（端口已被其他程序占用，换个控制端口）"
+                if _addr_in_use(exc):
+                    hint = "（端口已被其他程序占用，请关掉残留的上位机进程或换个控制端口）"
                 msg = f"监听 {bind}:{port} 失败：{exc}{hint}"
                 # 同一错误只报一次：端口被长期占用时每 3 秒刷一行会把日志糊死，
                 # 真正有用的信息反而被埋掉（E-029）
@@ -638,13 +657,26 @@ class VideoServer(QThread):
         while self._running:
             port = self._port
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if os.name == "nt":
+                # Windows 的 SO_REUSEADDR 语义是「允许抢占别人已绑定的端口」，
+                # 与 Linux「只放行 TIME_WAIT」完全不是一回事：双开上位机（或残留的
+                # StoveVision.exe）时两个进程都能监听 8889，连接随机落到其中一个，
+                # 现场表现是「设备串口日志说连上了，我这个窗口却什么都没显示」。
+                # 用独占模式，第二个实例直接 bind 失败并给出可读的错误（E-056）。
+                try:
+                    srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                except (AttributeError, OSError):
+                    pass
+            else:
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             srv.settimeout(0.5)
             try:
                 srv.bind((self._bind, port))
                 srv.listen(1)
             except OSError as exc:
-                msg = f"视频端口 {self._bind}:{port} 监听失败：{exc}"
+                hint = ("（端口已被其他程序占用，请关掉残留的上位机进程或换个视频端口）"
+                        if _addr_in_use(exc) else "")
+                msg = f"视频端口 {self._bind}:{port} 监听失败：{exc}{hint}"
                 if msg != self._last_bind_err:      # 不刷屏（E-029）
                     self._last_bind_err = msg
                     self.listeningChanged.emit(False, msg)

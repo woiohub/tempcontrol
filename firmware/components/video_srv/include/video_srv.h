@@ -47,5 +47,8 @@ typedef struct {
 
 esp_err_t video_srv_start(const char *host_ip, uint16_t port, uint16_t fps);
 void      video_srv_set_fps(uint16_t fps);
+
+/* 配网写入新 host/video 后热更新视频目标，无需重启（E-063） */
+void      video_srv_set_target(const char *host_ip, uint16_t port);
 bool      video_srv_client_connected(void);
 void      video_srv_stats(video_srv_stats_t *out);

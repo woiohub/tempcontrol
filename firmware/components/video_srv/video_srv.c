@@ -31,6 +31,8 @@ typedef struct {
 
 static SemaphoreHandle_t s_slot_lock;
 static SemaphoreHandle_t s_frame_sig;      /* 二值信号量：有新帧 */
+static SemaphoreHandle_t s_target_lock;    /* 保护 s_host/s_port 热更新 */
+static volatile int      s_vfd = -1;       /* 当前视频连接 fd，供热更新 shutdown 唤醒 */
 static frame_slot_t      s_ready;          /* 待发送的最新帧 */
 static bool              s_ready_valid;
 
@@ -298,18 +300,28 @@ static void video_task(void *arg)
     uint32_t backoff = 1000;
 
     while (s_run) {
-        int fd = net_conn_connect(s_host, s_port, 3000);
+        /* 取目标快照：配网可能在任意时刻改 host/port（E-063）。 */
+        char host[16];
+        uint16_t port;
+        xSemaphoreTake(s_target_lock, portMAX_DELAY);
+        snprintf(host, sizeof(host), "%s", s_host);
+        port = s_port;
+        xSemaphoreGive(s_target_lock);
+
+        int fd = net_conn_connect(host, port, 3000);
         if (fd < 0) {
             APP_LOGW(TAG, "连接上位机视频端口 %s:%u 失败，%u ms 后重试",
-                     s_host, (unsigned)s_port, (unsigned)backoff);
+                     host, (unsigned)port, (unsigned)backoff);
             vTaskDelay(pdMS_TO_TICKS(backoff));
             backoff = (backoff * 2 > 15000) ? 15000 : backoff * 2;
             continue;
         }
 
         backoff = 1000;
-        APP_LOGI(TAG, "已连接上位机视频端口 %s:%u", s_host, (unsigned)s_port);
+        APP_LOGI(TAG, "已连接上位机视频端口 %s:%u", host, (unsigned)port);
+        s_vfd = fd;
         serve_client(fd);
+        s_vfd = -1;
 
         APP_LOGW(TAG, "视频通道断开，1 s 后重连");
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -331,7 +343,8 @@ esp_err_t video_srv_start(const char *host_ip, uint16_t port, uint16_t fps)
 
     s_slot_lock = xSemaphoreCreateMutex();
     s_frame_sig = xSemaphoreCreateBinary();
-    if (!s_slot_lock || !s_frame_sig) return ESP_ERR_NO_MEM;
+    if (!s_target_lock) s_target_lock = xSemaphoreCreateMutex();
+    if (!s_slot_lock || !s_frame_sig || !s_target_lock) return ESP_ERR_NO_MEM;
 
     s_enc_buf   = heap_caps_malloc(JPEG_CAP_MAX, MALLOC_CAP_SPIRAM);
     s_tx_buf    = heap_caps_malloc(JPEG_CAP_MAX, MALLOC_CAP_SPIRAM);
@@ -382,4 +395,34 @@ void video_srv_stats(video_srv_stats_t *out)
     out->drop       = s_drop;
     out->err        = s_err;
     out->client     = s_client;
+}
+
+void video_srv_set_target(const char *host_ip, uint16_t port)
+{
+    if (!host_ip || !host_ip[0] || port == 0) return;
+
+    bool changed;
+    if (s_target_lock) {
+        xSemaphoreTake(s_target_lock, portMAX_DELAY);
+        changed = (strcmp(s_host, host_ip) != 0 || s_port != port);
+        if (changed) {
+            snprintf(s_host, sizeof(s_host), "%s", host_ip);
+            s_port = port;
+        }
+        xSemaphoreGive(s_target_lock);
+    } else {
+        /* 视频通道还没启动：此时无并发，直接写。 */
+        changed = (strcmp(s_host, host_ip) != 0 || s_port != port);
+        if (changed) {
+            snprintf(s_host, sizeof(s_host), "%s", host_ip);
+            s_port = port;
+        }
+    }
+    if (!changed) return;
+
+    APP_LOGI(TAG, "配网更新视频目标 -> %s:%u（无需重启）", s_host, (unsigned)s_port);
+
+    /* 只 shutdown 唤醒阻塞的 send()，close 仍由 serve_client 尾部负责 */
+    int fd = s_vfd;
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
 }

@@ -110,9 +110,10 @@ Drawer {
                             }
                             Text {
                                 // RSSI 为 0 表示该平台没给信号强度，别显示成 "0 dBm" 误导用户
-                                text: modelData.address
+                                text: (modelData.matched === "unknown" ? "未识别 · " : "") + modelData.address
                                       + (modelData.rssi ? "   " + modelData.rssi + " dBm" : "   信号未知")
                                       + (modelData.matched === "service" ? "   ✓ 灶台服务" : "")
+                                      + (modelData.matched === "unknown" ? "   （连接时校验）" : "")
                                 color: theme.text2
                                 font.family: theme.fontMono
                                 font.pixelSize: theme.fsAux
@@ -127,6 +128,20 @@ Drawer {
                         }
                     }
                 }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                // 一台我方设备都没认出来时，列表里是「附近可见但未识别」的兜底卡，
+                // 得说清楚它们是什么、连上去会怎样，否则用户会以为扫描坏了。
+                visible: drawer.devices.length > 0 && drawer.devices[0].matched === "unknown"
+                text: "未识别到灶台设备，下面列出附近可见的 BLE 设备。"
+                      + "若其中有你的设备，可点「连接」尝试（连上会校验灶台服务）；"
+                      + "常见原因是改过设备名或 WinRT 未上报 128 位服务 UUID。"
+                color: theme.warning
+                font.family: theme.fontCN
+                font.pixelSize: theme.fsAux
+                wrapMode: Text.WordWrap
             }
 
             Text {

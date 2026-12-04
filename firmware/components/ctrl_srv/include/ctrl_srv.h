@@ -17,6 +17,9 @@
 esp_err_t ctrl_srv_start(const char *host_ip, uint16_t port);
 bool      ctrl_srv_connected(void);
 
+/* 配网写入新 host/ctrl 后热更新连接目标，无需重启（E-060 / E-063） */
+void      ctrl_srv_set_target(const char *host_ip, uint16_t port);
+
 /* 供其它模块主动推送（内部加锁，可在任务上下文调用） */
 void ctrl_srv_send(uint8_t type, uint32_t seq, const tlv_w_t *payload);
 

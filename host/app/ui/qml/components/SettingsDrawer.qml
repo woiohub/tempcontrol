@@ -16,7 +16,13 @@ Drawer {
 
     property bool sniffing: false
     property var localIps: []
-    property var usbList: []        // 本机摄像头（点「刷新」才重新枚举，避免每次开抽屉卡 1 秒）
+    property var usbList: []        // 本机摄像头（枚举在后台线程，结果由信号推回来，界面不卡）
+
+    Connections {
+        target: backend
+        // refreshUsbCameras() 立即返回缓存、探测在后台做，完成后用这个信号刷新下拉框
+        function onUsbCamerasChanged(list) { drawer.usbList = list }
+    }
 
     background: Rectangle { color: theme.panel }
 

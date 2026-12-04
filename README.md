@@ -21,15 +21,19 @@ tempcontrol/
 ├── firmware/            **摄像头节点**（ESP32-S3-CAM / ESP-IDF）
 │   ├── README.md        该节点的构建、烧录、排障入口
 │   ├── docs/            架构设计 / 接口设计 / 配置 / 故障排查
-│   ├── main/            app_main.c + Kconfig.projbuild
+│   ├── main/            app_main.c + Kconfig.projbuild（含菜单 5 自动配网触发与指示灯）
+│   ├── tests/           check_static.py 静态自检 + test_prov_trigger_spec.py 规格仿真
 │   ├── components/      camera_hal / video_srv
 │   │                    proto / net_conn / app_config / app_state / ctrl_srv / wifi_mgr / ble_prov
 │   ├── partitions.csv   16MB：双 OTA + 数据分区
 │   └── sdkconfig.defaults
 ├── firmware_heater/     **温控节点**（ESP32-WROOM-32 / ESP-IDF）
 │   ├── README.md
-│   ├── docs/            架构设计 / 接口设计 / 配置 / 故障排查
-│   ├── main/            app_main.c + Kconfig.projbuild
+│   ├── docs/            架构设计 / 接口设计 / 配置 / 故障排查 / 手动配网操作
+│   ├── main/            app_main.c + Kconfig.projbuild（含菜单 5 自动配网触发与指示灯）
+│   ├── tools/           ble_provision.py 蓝牙配网工具 + probe_level.py 档位编码现场探测（T-10）
+│   ├── tests/           check_static.py 静态自检 + test_prov_trigger_spec.py 触发规格
+│   │                    + test_level_frames.py 下行 0xCC 帧逐档/文档示例比对（E-064）
 │   ├── components/      heater
 │   │                    proto / net_conn / app_config / app_state / ctrl_srv / wifi_mgr / ble_prov
 │   ├── partitions.csv   4MB：单 app + NVS
@@ -41,12 +45,14 @@ tempcontrol/
 │   ├── requirements.txt
 │   ├── app/core/        协议 / 网络（多设备会话）/ 本机摄像头 / 录制 / 保存目录 / 安全 / 日志 / 蓝牙 / 配置
 │   ├── app/ui/qml/      Main.qml + components/
-│   └── tests/           11 个测试脚本（协议·安全·多设备·蓝牙·路径·摄像头源·视频源裁决·提示条·录制负载·USB）
+│   └── tests/           12 个测试脚本（协议·安全·多设备·蓝牙·路径·摄像头源·视频源裁决·提示条·录制负载·USB）
+│                        + test_full_function.py（16 项端到端，模拟两台设备，不需要硬件）
 │                        + QML 离屏冒烟 qml_smoke.py + 主题截图 theme_shots.py
 ├── docs/                跨两端的**全局契约**
-│   ├── 接口设计文档.md   报文契约、tag 表、时序、串口协议、实现映射
-│   ├── 项目计划.md       里程碑、WBS、验收映射、风险
-│   └── 故障排查.md       全局错误台账（E-xxx）：现象 / 原因 / 更正 / 验证
+│   ├── 接口设计文档.md       报文契约、tag 表、时序、串口协议、实现映射
+│   ├── 项目计划.md           里程碑、WBS、验收映射、风险
+│   ├── 故障排查.md           全局错误台账（E-xxx）：现象 / 原因 / 更正 / 验证
+│   └── 上位机功能检查报告.md 2026-11-20 版本回退后的 5 项功能体检 + 6 个修复 + 现场自查
 ├── .gitignore
 └── SensorMaterial/      参考材料（原始 video_stream_server 与温控协议，第三方，不入库）
 ```
@@ -108,6 +114,7 @@ idf.py build flash monitor
 | 2 | 校验和跳过帧头 | 否 | 长期校验失败才打开 |
 | 3. 运行参数 | 遥测频率 / 日志环 | 10 Hz / 64 条 | |
 | 4. 调试 | 串口抓包缓冲 | 128 字节 | 「串口抓包」用它缓存原始字节 |
+| 5. 自动配网触发与配网指示灯 | 上位机不可达超时 / LED GPIO / LED 频率 | **30 s** / GPIO2 / **3 Hz** | 破「PC 换 IP」死锁；配网一开启板载 LED 就按设定频率闪烁，上位机恢复即自动退出配网；三项都可在 menuconfig 改（E-060 / E-061 / E-062） |
 
 > 温度换算、档位策略、阈值、断链关火都**不在**这个菜单里——它们属于上位机。
 > 设备侧也没有 NTC 参数与标定增益：固件只转发原始字节（E-038/E-052）。
@@ -125,6 +132,7 @@ idf.py build flash monitor
 | 2 | 分辨率 / JPEG 质量 / 帧率 | 320×240 / 10 / 15 | 质量数值越小画质越好（0~63） |
 | 3. 运行参数 | 遥测频率 / 日志环 | 10 Hz / 64 条 | |
 | 4. 调试 | 日志级别 | Info | |
+| 5. 自动配网触发与配网指示灯 | 上位机不可达超时 / LED GPIO / LED 频率 | **15 s** / GPIO2 / **3 Hz** | 上位机换 IP 或关机时破死锁；配网一开 LED 就闪，上位机恢复即自动退出配网；两项都可在 menuconfig 改（E-063） |
 
 > 这个工程里**没有**任何串口、档位、温度相关配置项——那些在 `firmware_heater`。
 > 首次构建会自动从组件仓库拉取 `espressif/esp32-camera`，需要网络。
@@ -295,6 +303,12 @@ python -m unittest discover -s tests -v
 - 报文契约、tag 表、时序、串口协议、实现映射：`docs/接口设计文档.md`
 - 里程碑、WBS、验收映射、风险登记：`docs/项目计划.md`
 - 全局错误台账（现象 / 原因 / 更正 / 验证）：`docs/故障排查.md`
+- 版本回退后的上位机全面体检（5 项功能逐项结论、6 个修复、实测数据、现场自查步骤）：
+  `docs/上位机功能检查报告.md`
+- 温控节点「上位机换 IP 后连不上也配不了网」的自救方案与操作步骤：
+  `firmware_heater/docs/手动配网操作.md`（最小上位机接口零改动；触发方式与退出条件见 E-060 / E-061 / E-062）
+- 摄像头节点配网与温控节点对齐（15 s 超时 / 3 Hz LED / 恢复自动退出 / 双通道热更新）：
+  `firmware/docs/配置.md` §2.5、`firmware/docs/接口设计.md` §3（E-063）
 
 **分工程（实现细节、配置、现场排障）**
 

@@ -41,6 +41,7 @@ static const char *TAG = "ctrl";
 
 static SemaphoreHandle_t s_tx_lock;
 static SemaphoreHandle_t s_fd_lock;
+static SemaphoreHandle_t s_target_lock;  /* 保护 s_host/s_port 热更新 */
 static int      s_cfd = -1;          /* 到上位机的控制连接 fd，-1 = 未连接 */
 static uint16_t s_port = 8888;
 static char     s_host[16];          /* 上位机 IP（app_config.host_ip），连接目标 */
@@ -445,10 +446,19 @@ static void ctrl_task(void *arg)
     uint32_t backoff = RECONNECT_MIN_MS;
 
     while (s_run) {
-        int fd = net_conn_connect(s_host, s_port, CONNECT_TIMEOUT_MS);
+        /* 取目标快照：配网可能在任意时刻改 host/port，不能在 connect 与日志之间
+         * 直接读全局值（会打印 A、实际连了 B，现场排查直接被带偏）。 */
+        char host[16];
+        uint16_t port;
+        xSemaphoreTake(s_target_lock, portMAX_DELAY);
+        snprintf(host, sizeof(host), "%s", s_host);
+        port = s_port;
+        xSemaphoreGive(s_target_lock);
+
+        int fd = net_conn_connect(host, port, CONNECT_TIMEOUT_MS);
         if (fd < 0) {
             APP_LOGW(TAG, "连接上位机 %s:%u 失败，%u ms 后重试",
-                     s_host, (unsigned)s_port, (unsigned)backoff);
+                     host, (unsigned)port, (unsigned)backoff);
             vTaskDelay(pdMS_TO_TICKS(backoff));
             backoff = (backoff * 2 > RECONNECT_MAX_MS) ? RECONNECT_MAX_MS : backoff * 2;
             continue;
@@ -461,7 +471,7 @@ static void ctrl_task(void *arg)
         s_last_pong_us = s_last_rx_us;
         xSemaphoreGive(s_fd_lock);
 
-        APP_LOGI(TAG, "已连接上位机 %s:%u", s_host, (unsigned)s_port);
+        APP_LOGI(TAG, "已连接上位机 %s:%u", host, (unsigned)port);
         send_hello();
         serve_client(fd);
 
@@ -564,7 +574,8 @@ esp_err_t ctrl_srv_start(const char *host_ip, uint16_t port)
     s_run = true;
     s_tx_lock = xSemaphoreCreateMutex();
     s_fd_lock = xSemaphoreCreateMutex();
-    if (!s_tx_lock || !s_fd_lock) return ESP_ERR_NO_MEM;
+    if (!s_target_lock) s_target_lock = xSemaphoreCreateMutex();
+    if (!s_tx_lock || !s_fd_lock || !s_target_lock) return ESP_ERR_NO_MEM;
 
     if (xTaskCreatePinnedToCore(ctrl_task, "ctrl", 6144, NULL, 8, NULL, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
@@ -584,4 +595,40 @@ bool ctrl_srv_connected(void)
     v = (s_cfd >= 0);
     xSemaphoreGive(s_fd_lock);
     return v;
+}
+
+void ctrl_srv_set_target(const char *host_ip, uint16_t port)
+{
+    if (!host_ip || !host_ip[0] || port == 0) return;
+
+    bool changed;
+    if (s_target_lock) {
+        xSemaphoreTake(s_target_lock, portMAX_DELAY);
+        changed = (strcmp(s_host, host_ip) != 0 || s_port != port);
+        if (changed) {
+            snprintf(s_host, sizeof(s_host), "%s", host_ip);
+            s_port = port;
+        }
+        xSemaphoreGive(s_target_lock);
+    } else {
+        /* 控制通道还没启动（例如先配网再拿 IP）：此时无并发，直接写。
+         * app_main 启动 ctrl_srv 前会重新取配置快照，仍以最新值为准。 */
+        changed = (strcmp(s_host, host_ip) != 0 || s_port != port);
+        if (changed) {
+            snprintf(s_host, sizeof(s_host), "%s", host_ip);
+            s_port = port;
+        }
+    }
+    if (!changed) return;
+
+    APP_LOGI(TAG, "配网更新控制目标 -> %s:%u（无需重启）", s_host, (unsigned)s_port);
+
+    /* 只 shutdown、不改 s_cfd：close 仍由 serve_client 尾部负责，
+     * 在这里把 s_cfd 置 -1 会让 serve_client 跳过 close，泄漏 fd。 */
+    if (s_fd_lock) {
+        xSemaphoreTake(s_fd_lock, portMAX_DELAY);
+        int fd = s_cfd;
+        xSemaphoreGive(s_fd_lock);
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+    }
 }

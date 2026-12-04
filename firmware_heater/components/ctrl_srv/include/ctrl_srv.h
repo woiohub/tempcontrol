@@ -17,6 +17,16 @@
 esp_err_t ctrl_srv_start(const char *host_ip, uint16_t port);
 bool      ctrl_srv_connected(void);
 
+/*
+ * 蓝牙配网写入新 host/port 后热更新连接目标（不重启、不改协议）。
+ * 旧实现把目标拷进静态变量后永不刷新：配网改了 IP，重连循环仍连旧地址，
+ * 于是「配网成功但设备还是连不上」看起来像配网没生效。
+ * 若当前正连着旧上位机，会 shutdown 唤醒 recv，让 serve_client 正常收尾后立即
+ * 用新目标重连；未连接时只是换目标，下一轮 connect 自然生效。
+ * 可在 BLE GATT 写回调（NimBLE host task）中调用，内部只做内存与一次 shutdown。
+ */
+void      ctrl_srv_set_target(const char *host_ip, uint16_t port);
+
 /* 供其它模块主动推送（内部加锁，可在任务上下文调用） */
 void ctrl_srv_send(uint8_t type, uint32_t seq, const tlv_w_t *payload);
 

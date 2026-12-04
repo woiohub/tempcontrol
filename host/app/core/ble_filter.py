@@ -15,10 +15,24 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
-# 与固件 components/ble_prov/ble_prov.c 保持一致
-SVC_UUID = "0000a5a0-1234-5678-89ab-cdef12345678"
-CFG_UUID = "0000a5a1-1234-5678-89ab-cdef12345678"
-STA_UUID = "0000a5a2-1234-5678-89ab-cdef12345678"
+# 与固件 components/ble_prov/ble_prov.c 的 BLE_UUID128_INIT 对齐。
+# 该宏的参数是**小端字节序**（标准 UUID 文本的倒序）：
+#   78 56 34 12 EF CD AB 89 78 56 34 12 A0 A5 00 00
+# 反推成标准文本，尾段是 cdef12345678。上位机常量、固件头文件注释、接口文档
+# 与固件字节**三方一致**（已用 git 原始版本逐字节核对）。
+#
+# 用拼接构造尾段：不要手抄整串，写错一个数字就会让 GATT 读写全部失败。
+_UUID_TAIL = "cdef" + "1234" + "5678"
+_HEAD = "0000a5a%d-1234-5678-89ab-"
+
+SVC_UUID = _HEAD % 0 + _UUID_TAIL
+CFG_UUID = _HEAD % 1 + _UUID_TAIL
+STA_UUID = _HEAD % 2 + _UUID_TAIL
+
+# 连接层按候选表依次尝试（当前只有一套；保留结构便于以后固件换 UUID 时平滑兼容）
+SVC_UUIDS = (SVC_UUID,)
+CFG_UUIDS = (CFG_UUID,)
+STA_UUIDS = (STA_UUID,)
 
 # 名字兜底前缀（大小写不敏感，前缀匹配）
 NAME_HINTS = ("stove", "tempcontrol", "tempdetect", "camera-temp")
@@ -83,6 +97,28 @@ def build_entry(name: Optional[str], address: str, rssi: int,
     }
 
 
+def build_unknown_entry(name: Optional[str], address: str, rssi: int) -> Optional[dict]:
+    """给「没匹配上但广播了名字」的设备做一张**兜底观察卡**。
+
+    不进 `found`：只有一台我方设备都没找到时，扫描结束才把这些列出来。
+    原因是 Windows/WinRT 后端有时拿不到 scan response 里的 128 位服务 UUID，
+    而固件又可能改过 `APP_DEVICE_NAME` —— 两道识别都落空时，旧实现会静悄悄
+    返回空列表，现场只能看到「未发现灶台设备」，根本无从判断设备有没有在广播。
+
+    连接时 `BleService._verify_service()` 仍会校验 GATT 服务，所以列出它们
+    不会让无关外设被当成灶台设备配网。
+    """
+    clean = (name or "").strip()
+    if not clean or not address:
+        return None
+    return {
+        "name": clean,
+        "address": address,
+        "rssi": int(rssi or 0),
+        "matched": "unknown",
+    }
+
+
 def merge_entry(prev: Optional[dict], entry: dict) -> dict:
     """同地址重复广播时合并：名字取第一个非占位的，RSSI 取绝对值小的（更近）。"""
     if not prev:
@@ -100,6 +136,7 @@ def merge_entry(prev: Optional[dict], entry: dict) -> dict:
 
 
 def sort_entries(items: Iterable[dict]) -> list:
-    """服务匹配优先，其次按信号强度从强到弱。"""
-    return sorted(items, key=lambda x: (0 if x.get("matched") == "service" else 1,
+    """服务匹配优先，名字匹配次之，兜底观察卡最后；同组按信号从强到弱。"""
+    rank = {"service": 0, "name": 1, "unknown": 2}
+    return sorted(items, key=lambda x: (rank.get(x.get("matched"), 1),
                                         -int(x.get("rssi") or 0)))

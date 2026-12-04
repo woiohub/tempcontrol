@@ -11,9 +11,9 @@ from __future__ import annotations
 import os
 import socket
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QImage
 
 from . import __version__
@@ -49,8 +49,35 @@ STATUS_ERROR = "error"
 VIDEO_STALE_S = 1.6
 
 
+class UsbScanThread(QThread):
+    """后台枚举本机摄像头。
+
+    `list_cameras()` 会真的 `VideoCapture()` 每个索引（0.7~5 s/个），
+    放在 GUI 线程里就是整窗冻结。这个线程只负责探测，结果通过信号回主线程。
+    """
+
+    found = Signal(object)
+
+    def __init__(self, max_index: int = 6, parent=None) -> None:
+        super().__init__(parent)
+        self._max_index = max_index
+
+    def run(self) -> None:
+        try:
+            items = list_usb_cameras(self._max_index)
+        except Exception:
+            items = []
+        self.found.emit(items)
+
+
 def _prop(typ, getter, notify):
-    """属性声明简写：所有状态属性共享一个 stateChanged 通知信号。"""
+    """属性声明简写。
+
+    绝大多数状态属性共享 stateChanged；**只有 frameVersion 例外**：它每帧都变，
+    QML 的 `Image.source` 绑定挂在它上面，notify 必须是 `_ingest_frame` 真正发出的
+    `frameVersionChanged`。挂 stateChanged 时只有第一帧（videoLive 由 False 变 True）
+    会触发重绘，之后画面永远冻结在那一帧（E-055）。
+    """
     return Property(typ, getter, notify=notify)
 
 
@@ -73,6 +100,7 @@ class Bridge(QObject):
     bleConfigText = Signal(str)
     bleStatusText = Signal(str)
     bleBusyChanged = Signal(bool)
+    usbCamerasChanged = Signal(list)       # 后台枚举完成的本机摄像头列表
     videoReady = Signal(bool)
     # 视频源与现实不匹配时提示用户换源（QML 弹确认框，不自动切换）
     sourceSwitchSuggested = Signal(str, str)          # 目标源, 说明文案
@@ -93,9 +121,16 @@ class Bridge(QObject):
         self._ctrl = ControlServer(self)
         self._video = VideoServer(self)
         self._usb_cam = UsbCamera(self)
-        self._usb_cameras: list = []       # 枚举缓存，避免每次切换都探测一遍（约 1s）
+        self._usb_cameras: list = []       # 枚举缓存（只由后台线程写，避免 GUI 卡 1~5 s）
+        self._usb_scan: Optional[UsbScanThread] = None
+        self._pending_usb_start: Optional[Tuple[int, int, int]] = None
+        self._usb_retried = False          # 开流失败后按枚举结果重试，最多一次
         self._recorder = Recorder(self)
         self._ble = BleService(self)
+        # 显式起 BLE 事件循环线程：靠首次 scan() 里的懒启动会让 GUI 线程
+        # 卡在 _ready.wait() 上（WinRT 初始化可能要好几百毫秒），而且
+        # 蓝牙未开启时连一条可读的启动日志都没有。
+        self._ble.start()
 
         self._safety = SafetyMonitor(self._auto_downgrade, self._on_alarm, self._on_alarm_clear)
         self._safety.set_threshold(self._threshold)
@@ -180,6 +215,9 @@ class Bridge(QObject):
         u.frameReady.connect(self._on_usb_frame)
         u.connectedChanged.connect(self._on_usb_connected)
         u.statusText.connect(lambda s: self._log.info("video", s))
+        # 换摄像头必须等旧线程真正收尾再起新一轮：stop_capture() 不再 wait()，
+        # 立即 start_capture() 会撞上"线程还活着但已打旗标退出"的窗口。
+        u.finished.connect(self._on_usb_thread_finished)
 
         r = self._recorder
         r.started.connect(lambda mp4, csv: self.recordStarted.emit(mp4, csv))
@@ -249,7 +287,7 @@ class Bridge(QObject):
     latencyMs = _prop(int, lambda self: self._latency_ms, stateChanged)
     bitrateKbps = _prop(int, lambda self: self._bitrate_kbps, stateChanged)
     alarmSound = _prop(bool, lambda self: self._alarm_sound, stateChanged)
-    frameVersion = _prop(int, lambda self: self._frame_version, stateChanged)
+    frameVersion = _prop(int, lambda self: self._frame_version, frameVersionChanged)
     pendingCmd = _prop(str, lambda self: self._pending_cmd, stateChanged)
     theme = _prop(str, lambda self: self._theme, stateChanged)
     outDir = _prop(str, lambda self: self._out_dir, stateChanged)
@@ -707,6 +745,11 @@ class Bridge(QObject):
             self._set_status(STATUS_CONNECTED)
             self._log.info("net", "控制通道已建立（设备已接入）")
         else:
+            # 温控掉线后必须把温度标成失效：否则界面会一直显示断线前那一刻的
+            # 88℃ 且 tempValid=True，看起来像还在实时测温。只清温度这一路，
+            # 摄像头/视频状态一个都不动（两设备互不干扰）。
+            self._state.temp_valid = False
+            self._safety.update(self._state.temp_c, False, self._state.level_display())
             if self._status != STATUS_BLE:
                 # 监听还在，只是设备掉线：显示"等待设备"而不是彻底断开
                 self._set_status(STATUS_RECONNECTING if self._listening else STATUS_DISCONNECTED)
@@ -749,6 +792,10 @@ class Bridge(QObject):
         else:
             self._usb_failed = True      # 开流失败：等用户重新选源再试，别自动重试刷日志
             self.videoReady.emit(False)
+            # 后台枚举一次：可能只是索引变了。不要在 UI 线程同步枚举。
+            # 只有当前确实选了 USB 才做——切回 ESP32-CAM 时的正常收尾不该触发。
+            if self._cam_source == "usb":
+                self._ensure_usb_scanned()
         self._refresh_video_source()
         self.stateChanged.emit()
 
@@ -760,19 +807,52 @@ class Bridge(QObject):
 
     @Slot(result="QVariantList")
     def refreshUsbCameras(self) -> list:
-        """重新枚举本机摄像头（点一次约 1 秒，别放进循环里）。"""
-        self._usb_cameras = list_usb_cameras()
+        """触发一次后台枚举，立即返回**当前缓存**（结果稍后由 usbCamerasChanged 推送）。
+
+        枚举会真的打开每个摄像头，一次 0.7~5 s；绝不能在 GUI 线程里同步做。
+        """
+        self._ensure_usb_scanned()
+        return list(self._usb_cameras)
+
+    def _ensure_usb_scanned(self) -> None:
+        """只起一个后台枚举线程；探测期间不阻塞界面。"""
+        if self._usb_scan is not None and self._usb_scan.isRunning():
+            return
+        t = UsbScanThread(6, self)
+        t.found.connect(self._on_usb_scanned)
+        t.finished.connect(t.deleteLater)
+        self._usb_scan = t
+        t.start()
+
+    def _on_usb_scanned(self, items: list) -> None:
+        self._usb_cameras = list(items or [])
         if self._usb_cameras:
             names = "、".join(c["label"] for c in self._usb_cameras)
             self._log.info("video", f"检测到 {len(self._usb_cameras)} 个本机摄像头：{names}")
         else:
             self._log.warn("video", "本机未检测到可用摄像头")
-        self.stateChanged.emit()
-        return list(self._usb_cameras)
+        self.usbCamerasChanged.emit(list(self._usb_cameras))
 
-    def _ensure_usb_scanned(self) -> None:
-        if not self._usb_cameras:
-            self._usb_cameras = list_usb_cameras()
+        # 选了 USB 但开流失败：枚举结果里若有别的索引，只重试一次，
+        # 不有界重试的话故障时会刷屏并掩盖真实原因。
+        if (self._cam_source == "usb" and not self._usb_ok
+                and self._usb_cameras and not self._usb_retried):
+            avail = [c["index"] for c in self._usb_cameras]
+            if self._usb_index not in avail:
+                self._usb_index = avail[0]
+                self._store.set_camera_usb_index(self._usb_index)
+            self._usb_retried = True
+            self._usb_failed = False
+            self._usb_cam.start_capture(self._usb_index,
+                                         self._state.fps_configured or 15, 80)
+        self.stateChanged.emit()
+
+    def _on_usb_thread_finished(self) -> None:
+        """采集线程收尾后，再起排队中的新一轮（换摄像头用）。"""
+        pending = self._pending_usb_start
+        self._pending_usb_start = None
+        if pending and self._cam_source == "usb":
+            self._usb_cam.start_capture(*pending)
 
     @Slot(str)
     def setCameraSource(self, source: str) -> None:
@@ -788,6 +868,7 @@ class Bridge(QObject):
         self._cam_source = source
         self._store.set_camera_source(source)
         self._usb_failed = False      # 用户重新选了源，允许再试一次
+        self._usb_retried = False     # 允许按新的枚举结果再重试一次
         label = {"esp32": "ESP32-CAM", "usb": "本机 USB 摄像头"}[source]
         self._log.info("video", f"视频源设为「{label}」")
         self._refresh_video_source()
@@ -799,10 +880,16 @@ class Bridge(QObject):
         self._usb_index = int(index)
         self._store.set_camera_usb_index(self._usb_index)
         self._usb_failed = False
-        if self._usb_cam.active:
+        self._usb_retried = False
+        params = (self._usb_index, self._state.fps_configured or 15, 80)
+        if self._usb_cam.isRunning():
+            # 打旗标 → 线程收尾 → finished 里再起新一轮。
+            # stop_capture() 不 wait()，所以这里绝不能紧接着 start_capture()：
+            # 那时 QThread 还活着，start_capture() 只改参数、不会真的重新开流。
+            self._pending_usb_start = params
             self._usb_cam.stop_capture()
-            self._usb_cam.start_capture(self._usb_index,
-                                        self._state.fps_configured or 15, 80)
+        elif self._cam_source == "usb":
+            self._usb_cam.start_capture(*params)
         else:
             self._refresh_video_source()
         self._log.info("video", f"本机摄像头切到 #{self._usb_index}")
@@ -844,26 +931,16 @@ class Bridge(QObject):
                 self._hint_no_source("本机 USB 摄像头未连接：请插上摄像头并点「检测本机摄像头」")
             return
 
-        self._ensure_usb_scanned()
-        if self._usb_cameras:
-            avail = [c["index"] for c in self._usb_cameras]
-            if self._usb_index not in avail:
-                self._usb_index = avail[0]
+        # 首次启用 USB：**直接按上次保存的索引开流，不要先枚举**。
+        # 枚举会真的打开每个设备，与正在开流的那一路互相抢，实测把 2 s 拖成 10 s，
+        # 用户看到的是十几秒黑屏。枚举只在开流失败后由后台线程补做
+        # （_on_usb_connected(False) → _ensure_usb_scanned → _on_usb_scanned 重试一次）。
+        if not self._usb_cam.isRunning():
             self._usb_cam.start_capture(self._usb_index,
                                         self._state.fps_configured or 15, 80)
             self._log.info("video",
                            f"视频源切换到本机摄像头 #{self._usb_index}（编码质量 80）")
-            return
-
-        # 本机压根没有可用摄像头
-        self._usb_failed = True
-        if self._state.video_connected:
-            self._suggest_switch(
-                "esp32",
-                "本机没有可用的 USB 摄像头，但 ESP32-CAM 已接入。\n"
-                "要切换到 ESP32-CAM 吗？")
-        else:
-            self._hint_no_source("本机没有可用的 USB 摄像头，请在「设置 → 视频源」点「检测本机摄像头」")
+        return
 
     # ------------------------------------------------------------ 视频源提示
     def _hint_no_cam(self) -> None:
@@ -918,14 +995,23 @@ class Bridge(QObject):
         self._safety.update(self._state.temp_c, self._state.temp_valid,
                             self._state.level_display())
 
-        if self._recorder.active:
-            now = time.time()
-            if now - self._last_csv_push >= 0.2:
-                self._last_csv_push = now
-                self._recorder.push_telemetry(self._state)
-
+        self._push_record_snapshot()
         self._check_fps_gap()
         self.stateChanged.emit()
+
+    def _push_record_snapshot(self) -> None:
+        """把当前状态快照写进 CSV（任意一路遥测到达都触发，统一 0.2s 节流）。
+
+        以前只有温控遥测会推，于是「只有摄像头节点在线」时 CSV 里一行都没有，
+        帧率也就没被记录下来。两路共用这一个节流器，不会出现双倍行。
+        """
+        if not self._recorder.active:
+            return
+        now = time.time()
+        if now - self._last_csv_push < 0.2:
+            return
+        self._last_csv_push = now
+        self._recorder.push_telemetry(self._state)
 
     def _on_cam_telemetry(self, fields: Dict[str, Any]) -> None:
         """摄像头节点的遥测：只有帧率与丢帧统计。
@@ -937,6 +1023,7 @@ class Bridge(QObject):
         self._state.fps_configured = int(fields.get(P.Tag.CFG_FPS, self._state.fps_configured))
         self._state.drop_count = int(fields.get(P.Tag.DROP_COUNT, self._state.drop_count))
         self._state.send_err = int(fields.get(P.Tag.SEND_ERR, self._state.send_err))
+        self._push_record_snapshot()   # 只有摄像头节点在线时也要把帧率写进 CSV
         self._check_fps_gap()
         self.stateChanged.emit()
 
@@ -955,6 +1042,9 @@ class Bridge(QObject):
         label = {"heater": "温控", "cam": "摄像头"}.get(role, "未知角色")
         if role == "cam":
             self._cam_online = False
+            self._cam_peer = ""
+            self._cam_fw = ""
+        # 温度/档位属于温控节点，摄像头离线时一个都不碰
         self._log.warn("net", f"{label}设备离线 {peer}")
         self.stateChanged.emit()
 
@@ -1169,7 +1259,11 @@ class Bridge(QObject):
 
     def _on_ble_scan(self, items: List[dict]) -> None:
         self.bleDevicesChanged.emit(items)
-        self._set_status(STATUS_BLE if items and self._status != STATUS_CONNECTED else self._status)
+        # 只有真正认出我方设备才算「配网中」；列表里可能全是兜底观察卡
+        # （matched="unknown"），不能拿它们把状态改成蓝牙配网。
+        ours = any(x.get("matched") in ("service", "name") for x in items)
+        if ours and self._status != STATUS_CONNECTED:
+            self._set_status(STATUS_BLE)
 
     def _on_ble_connected(self, ok: bool, info: str) -> None:
         if ok:
