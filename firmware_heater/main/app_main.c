@@ -297,11 +297,10 @@ static void log_heartbeat(void)
 
     uint32_t internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 
-    /* 设备不换算温度：心跳只打原始值与来源（byte7 / NTC），换算在上位机 */
+    /* 温度已在设备侧补偿完毕，心跳直接打真实摄氏度（E-065） */
     char tempbuf[28];
     if (hs.temp_valid) {
-        snprintf(tempbuf, sizeof(tempbuf), "%d(%s)", (int)hs.temp_raw,
-                 hs.temp_source == HEATER_TEMP_SRC_NTC ? "NTC" : "byte7");
+        snprintf(tempbuf, sizeof(tempbuf), "%d℃", (int)hs.temp_c);
     } else {
         snprintf(tempbuf, sizeof(tempbuf), "--");
     }

@@ -41,8 +41,7 @@ def _handler(mode, context, message):
 def _telemetry(i: int) -> dict:
     """构造一帧遥测，喂给 Bridge 以触发全部数据绑定（温度曲线、档位、FPS…）。"""
     return {
-        P.Tag.TEMP_RAW: 1500 + i * 3,
-        P.Tag.TEMP_C: 180.0 + i * 1.5,
+        P.Tag.TEMP_C: 180 + i,
         P.Tag.TEMP_VALID: 1,
         P.Tag.FLAME: 1,
         P.Tag.LEVEL: P.LEVEL_MID,

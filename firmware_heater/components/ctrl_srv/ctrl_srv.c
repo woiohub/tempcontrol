@@ -146,9 +146,9 @@ static void send_telemetry(void)
     uint8_t buf[PROTO_MAX_PAYLOAD];
     tlv_w_t w;
     tlv_w_init(&w, buf, sizeof(buf));
-    /* 温度原始值 + 来源、档位与检火字节原值、串口错误计数。换算与判断都在上位机。 */
-    tlv_put_i16(&w, TAG_TEMP_RAW, st.temp_raw);
-    tlv_put_u8 (&w, TAG_TEMP_SRC, st.temp_src);
+    /* 温度只发一个字段：设备已做完 1 字节回绕补偿（和兼容帧的换算），
+     * 上位机直接采信，不再带 TEMP_RAW / TEMP_SRC（E-065）。 */
+    tlv_put_i16(&w, TAG_TEMP_C, st.temp_c);
     tlv_put_u8 (&w, TAG_TEMP_VALID, st.temp_valid ? 1 : 0);
     tlv_put_u8 (&w, TAG_FLAME, st.flame);
     tlv_put_u8 (&w, TAG_LEVEL, st.level);
@@ -199,7 +199,12 @@ static void handle_command(uint8_t cmd, uint32_t seq, const uint8_t *p, uint16_t
             send_ack(seq, cmd, RES_INVALID_PARAM, "档位非法（仅 0x01/0x09/0x0E）");
             return;
         }
-        /* 纯转发：原样把档位写进 0xCC 帧，设备侧不记录、不推断、不干预 */
+        /* 纯转发：原样把档位写进 0xCC 帧，设备侧不记录、不推断、不干预。
+         * ACK 在写帧完成后立即返回（只证明字节进了 UART）；模块是否采纳由
+         * heater 层的回显确认闭环补发兜底，结果以设备日志为准（E-066）。
+         * 上位机 ACK 超时重试复用同一 seq，会被下面的 dedup_hit 判重——
+         * 这是刻意的：调火帧幂等，重复写没有意义，真正的补发交给离模块
+         * 最近的一层做，避免网络抖动叠加上串口抖动。 */
         esp_err_t err = heater_set_level(level);
         if (err == ESP_OK) {
             send_ack(seq, cmd, RES_OK, heater_level_name(level));

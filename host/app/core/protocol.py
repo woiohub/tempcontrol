@@ -71,9 +71,9 @@ class Tag(IntEnum):
     LEVEL_LOG = 0x0C
     MODULE = 0x0D
 
-    # 遥测
-    TEMP_RAW = 0x10
-    TEMP_C = 0x11          # 旧固件（≤0.2.2）才有；0.2.3 起设备只发 raw + src
+    # 遥测：温度只发一个字段，值已由设备补偿（E-065）
+    TEMP_C = 0x10
+    # 0x11 保留：原「旧固件换算值 TEMP_C」号段，不再回收
     FLAME = 0x12
     LEVEL = 0x13
     FPS_ACTUAL = 0x14
@@ -88,8 +88,8 @@ class Tag(IntEnum):
     IP_ADDR = 0x1D
     UART_ERR = 0x1F
     HOST_UNIX = 0x20
-    TEMP_VALID = 0x21
-    TEMP_SRC = 0x22        # 温度原始值的来源：0=无 1=模块直给摄氏度 2=NTC ADC
+    TEMP_VALID = 0x21      # 0/1：本帧温度是否有效（不做换算，仅有效性）
+    # 0x22 保留：原 TEMP_SRC（温度来源）号段，随补偿下沉到设备而废弃
 
     # 配置
     CFG_WIFI_SSID = 0x30
@@ -98,10 +98,10 @@ class Tag(IntEnum):
     CFG_CTRL_PORT = 0x33
     CFG_VIDEO_PORT = 0x34
     CFG_FPS = 0x35
-    # 0x36 / 0x38 / 0x3C 保留（阈值 / 断链关火 / 默认档位）
+    # 0x36 / 0x38 / 0x39 / 0x3A / 0x3C 保留
+    # （原阈值 / 断链关火 / 温度标定增益 / 温度标定偏移 / 默认档位；
+    #   温度换算已下沉到设备，标定项不再由上位机持有，E-065）
     CFG_JPEG_Q = 0x37
-    CFG_CAL_GAIN = 0x39
-    CFG_CAL_OFFSET = 0x3A
     CFG_UART_BAUD = 0x3B
 
 

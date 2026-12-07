@@ -69,9 +69,8 @@ class _FrameItem:
 class _RowItem:
     boot_ms: int
     unix_ms: int
-    temp_raw: int
     temp_c: float
-    temp_valid: bool
+    temp_valid: bool          # 仅用于「无效时写空」，不写入 CSV
     flame: int
     level: int
     level_name: str
@@ -81,8 +80,9 @@ class _RowItem:
     uart_err: int
 
 
+# 温度只保留 temp_c（补偿后的真实摄氏度）；不再写入 temp_raw / temp_valid（E-065）
 CSV_HEADER = [
-    "t_device_ms", "t_local_iso8601", "temp_raw", "temp_c", "temp_valid",
+    "t_device_ms", "t_local_iso8601", "temp_c",
     "flame", "level", "level_name", "fps_actual", "fps_configured",
     "drop_count", "uart_err",
 ]
@@ -210,8 +210,8 @@ class Recorder(QObject):
         with self._lock:
             self._rows.append(_RowItem(
                 boot_ms=int(st.boot_ms), unix_ms=int(st.unix_ms or 0),
-                temp_raw=int(st.temp_raw), temp_c=float(st.temp_c),
-                temp_valid=bool(st.temp_valid), flame=int(st.flame),
+                temp_c=float(st.temp_c), temp_valid=bool(st.temp_valid),
+                flame=int(st.flame),
                 level=int(st.level), level_name=st.level_name,
                 fps_actual=float(st.fps_actual), fps_cfg=int(st.fps_configured),
                 drop_count=int(st.drop_count), uart_err=int(st.uart_err),
@@ -405,9 +405,7 @@ class Recorder(QObject):
         cells = [
             row.boot_ms,
             ts,
-            row.temp_raw,
             f"{row.temp_c:.2f}" if row.temp_valid else "",
-            int(row.temp_valid),
             row.flame,
             row.level,
             row.level_name,
@@ -417,10 +415,10 @@ class Recorder(QObject):
             row.uart_err,
         ]
         if not self._opts.save_temp:
-            cells[2] = cells[3] = cells[4] = ""
+            cells[2] = ""
         if not self._opts.save_stove:
-            cells[5] = cells[6] = cells[7] = ""
+            cells[3] = cells[4] = cells[5] = ""
         if not self._opts.save_fps:
-            cells[8] = cells[9] = ""
+            cells[6] = cells[7] = ""
         self.rows_written += 1
         return cells

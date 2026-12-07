@@ -165,6 +165,9 @@ class Bridge(QObject):
         self._auto_action = ""
         self._pending_level = 0          # 待确认的档位指令，ACK 成功后才写进显示状态
         self._pending_side = 3           # 关火指令的灶位：1=左 2=右 3=双
+        # 回显判据的世代计数：每次新的调火下发都 +1。定时器触发时若世代已变，
+        # 说明这 1.6 s 里又下发过别的档位，当前回显属于后一条指令，判据作废（E-066）。
+        self._echo_check_token = 0
         self._last_csv_push = 0.0
         self._fps_warn_t0 = 0.0
         self._theme = store.theme()
@@ -259,8 +262,6 @@ class Bridge(QObject):
     fpsConfigured = _prop(int, lambda self: self._state.fps_configured, stateChanged)
     tempC = _prop(float, lambda self: round(self._state.temp_c, 1) if self._state.temp_valid else float("nan"), stateChanged)
     tempValid = _prop(bool, lambda self: self._state.temp_valid, stateChanged)
-    tempCapped = _prop(bool, lambda self: self._state.temp_capped, stateChanged)
-    tempRaw = _prop(int, lambda self: self._state.temp_raw, stateChanged)
     tempState = _prop(str, lambda self: self._state.temp_state(), stateChanged)
     threshold = _prop(float, lambda self: self._threshold, stateChanged)
     flame = _prop(int, lambda self: self._state.flame, stateChanged)
@@ -404,6 +405,7 @@ class Bridge(QObject):
             return
         self._auto_action = ""
         self._pending_level = level      # 等 ACK 确认后再改显示值，失败则保持原档位
+        self._echo_check_token += 1      # 作废旧的下发回显判据（E-066）
         self._send(P.Cmd.SET_LEVEL, P.tu8(P.Tag.LEVEL, level), "level")
 
     @Slot()
@@ -512,8 +514,10 @@ class Bridge(QObject):
                 lvl = self._pending_level
                 self._state.set_level_cmd(lvl)
                 # 1.6 s 后回头看模块回显有没有变——这是现场唯一能自动拿到的
-                # "模块到底认不认这帧"的证据（T-6 / E-047）
-                QTimer.singleShot(1600, lambda: self._check_level_echo(lvl))
+                # "模块到底认不认这帧"的证据（T-6 / E-047）。带上当时的世代，
+                # 期间若有新下发就作废，避免拿后一档的回显去判前一档（E-066）。
+                token = self._echo_check_token
+                QTimer.singleShot(1600, lambda: self._check_level_echo(lvl, token))
             elif cmd == int(P.Cmd.FLAME_OFF) and self._pending_side == 3:
                 # 只有"双灶都关"才把档位归零；只关单侧时另一侧还在烧，
                 # 档位字段是两灶共用的，不能跟着清零（E-038）
@@ -541,6 +545,7 @@ class Bridge(QObject):
     def _auto_downgrade(self, target_level: int) -> None:
         self._auto_action = "level"
         self._pending_level = target_level
+        self._echo_check_token += 1      # 自动降档也是一次新的下发（E-066）
         self._log.warn("safety", f"高温自动降档 → {P.LEVEL_NAMES.get(target_level, '?')}")
         self._ctrl.send_command(P.Cmd.SET_LEVEL, P.tu8(P.Tag.LEVEL, target_level))
 
@@ -1048,21 +1053,33 @@ class Bridge(QObject):
         self._log.warn("net", f"{label}设备离线 {peer}")
         self.stateChanged.emit()
 
-    def _check_level_echo(self, level: int) -> None:
-        """下发成功后，用模块回显（`byte2`）判断"模块认不认这帧"。
+    def _check_level_echo(self, level: int, token: int) -> None:
+        """下发成功后，用模块回显（`byte2`）判断"模块认不认这帧"（E-066 更正）。
 
-        这是现场**唯一**能自动拿到的下行证据：我们无法知道模块有没有真的调火，
-        但模块每次上报都带 `byte2`。已知它平时恒为 `0x0E`（不随手动调火变化，T-6），
-        所以只有"变成别的值"才是可靠信号：
+        `byte2` 是**模块采纳的最后一条下行命令的档位回显**，会跟着命令变：
+        `firmware_heater/serialdata/data.md` 的 CH340 抓包里，15:39:06.880 下发
+        `CC 0A 01 … D7`，15:39:07.180（+300 ms）回显就由 `0x09` 变成 `0x01`。
+        旧注释说它「恒为 0x0E、不随手动调火变化」（T-6）是当时的误判——
+        那次观察里命令根本没被采纳，或用户用的是灶台物理旋钮。
+        T-6 / T-10 已据此结案：**模块接受 0x01，小火编码没有错**。
 
-          - 回显 == 下发值 且 下发值 != 0x0E → 模块确实采用了这一帧；
-          - 回显 == 0x0E 且 下发 0x0E      → 无法判定（本来就是这个值）；
-          - 其余                            → 模块没采用，问题在 ESP32 之后（接线/校验/模块策略）。
+        注意回显≠火焰实际状态（物理旋钮、关火后都可能不更新），所以界面高亮
+        与安全判断仍只用本机下发值 `level_cmd`（E-037 不变）。
 
-        结论只写日志、不弹窗：这是诊断信息，不是告警。
+        判据生效的前提是「这 1.6 s 内没有新的下发」：`token` 与当前世代不一致
+        就直接跳过。旧实现读的是触发那一刻的**当前**回显，用户连点时会把
+        后一档的回显算到前一档头上，日志里刷出一批"模块没有采用这一帧"的
+        假告警（2026-12-05 现场日志 8 条全是这种误判）。
+
+        结论只写日志、不弹窗：这是诊断信息，不是告警。真正的补发闭环在
+        设备侧 heater 层，不在这里（E-066）。
         """
         if self._status != STATUS_CONNECTED:
             return
+        if token != self._echo_check_token:
+            self._log.info("cmd", "期间又有新的档位下发，跳过本次回显判据（避免张冠李戴）")
+            return
+
         echo = self._state.level
         if echo == level and level != 0x0E:
             self._log.info(
@@ -1071,14 +1088,16 @@ class Bridge(QObject):
         elif echo == level:
             self._log.info(
                 "cmd",
-                f"下发 0x{level:02X}，回显也是 0x{echo:02X}：模块回显恒为 0x0E，无法据此判断是否生效")
+                f"下发 0x{level:02X}，回显也是 0x{echo:02X}：原本可能就在大火档，"
+                "回显无法区分是否采纳；设备侧已跳过确认，请以火焰为准")
         else:
             self._log.warn(
                 "cmd",
-                f"下发 0x{level:02X} 后模块回显仍为 0x{echo:02X}：模块没有采用这一帧。"
-                f"若灶台火力也没变化，按顺序查：① 设备的 TX(GPIO) 是否接到模块 RX、是否共地；"
-                f"② 日志里有没有 `dev/heater TX #n CC 0A …` 整帧；"
-                f"③ 试 menuconfig → 灶台温控串口 → 校验和跳过帧头（E-047）")
+                f"下发 0x{level:02X} 后模块回显仍为 0x{echo:02X}：本次未观察到目标回显。"
+                "设备侧应在确认窗口内已补发，查看 dev/heat/heater 日志里的"
+                "『回显未确认，补发』与『已被模块采纳』；若仍无变化，再查"
+                "① 设备 TX 是否接到模块 RX、是否共地 ② TX #n 整帧日志。"
+                "不要改『校验和跳过帧头』——四档帧的校验和已由 CH340 抓包反证正确")
 
     def _check_fps_gap(self) -> None:
         """实际帧率长期低于设定时，把原因说清楚（每 60 s 最多一条）。

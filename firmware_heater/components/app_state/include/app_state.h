@@ -25,8 +25,7 @@ typedef struct {
 
 typedef struct {
     /* 温控 */
-    int16_t  temp_raw;              /* 温度原始值，单位由 temp_src 决定 */
-    uint8_t  temp_src;              /* HEATER_TEMP_SRC_*：0=无 1=模块直给 2=NTC ADC */
+    int16_t  temp_c;                /* 补偿后的真实摄氏度（设备侧已处理完） */
     bool     temp_valid;
     uint8_t  flame;                 /* byte6 原值（实测恒 0，语义由上位机决定） */
     uint8_t  level;                 /* byte2 原值 0x00/0x01/0x09/0x0E */
@@ -50,7 +49,7 @@ esp_err_t app_state_init(void);
 void app_state_get(app_state_t *out);
 
 /* 单项更新（内部加锁） */
-void app_state_set_temp(int16_t raw, uint8_t src, bool valid);
+void app_state_set_temp(int16_t temp_c, bool valid);
 void app_state_set_flame(uint8_t flame);
 void app_state_set_level(uint8_t level);
 void app_state_inc_uart_err(void);

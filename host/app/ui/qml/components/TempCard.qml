@@ -65,28 +65,13 @@ Rectangle {
                 Layout.alignment: Qt.AlignBottom
                 Layout.bottomMargin: 10
             }
-            // 模块温度是 1 字节（0~255℃），烧到顶会回绕；上位机保持在 255 并在此标注，
-            // 否则用户会以为「温度突然变 0」是传感器坏了（E-036）
-            Text {
-                visible: backend.tempCapped
-                text: "量程上限"
-                color: theme.warning
-                font.family: theme.fontCN
-                font.pixelSize: theme.fsAux
-                Layout.alignment: Qt.AlignBottom
-                Layout.bottomMargin: 12
-            }
+            // 温度回绕补偿已由温控节点固件完成，界面直接显示 temp_c（E-065）
             Item { Layout.fillWidth: true }
             ColumnLayout {
                 spacing: 0
                 Text {
                     text: "阈值 " + backend.threshold.toFixed(0) + "℃"
                     color: theme.text2; font.family: theme.fontCN; font.pixelSize: theme.fsAux
-                    Layout.alignment: Qt.AlignRight
-                }
-                Text {
-                    text: "原始值 " + backend.tempRaw
-                    color: theme.text2; font.family: theme.fontMono; font.pixelSize: theme.fsAux
                     Layout.alignment: Qt.AlignRight
                 }
             }

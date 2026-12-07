@@ -11,7 +11,7 @@ from app.core import protocol as P
 
 class TestHeader(unittest.TestCase):
     def test_build_and_parse(self):
-        payload = P.tu8(P.Tag.LEVEL, 0x0E) + P.tf32(P.Tag.TEMP_C, 250.0)
+        payload = P.tu8(P.Tag.LEVEL, 0x0E) + P.ti16(P.Tag.TEMP_C, 250)
         pkt = P.build(P.MsgType.COMMAND, 7, payload)
         self.assertEqual(len(pkt), P.HDR_LEN + len(payload))
         mtype, seq, plen = P.parse_header(pkt[:P.HDR_LEN])
@@ -35,20 +35,23 @@ class TestTLV(unittest.TestCase):
         payload = (
             P.tu8(P.Tag.FLAME, 1)
             + P.tu16(P.Tag.CFG_FPS, 15)
-            + P.ti16(P.Tag.TEMP_RAW, -12)
+            + P.ti16(P.Tag.TEMP_C, 260)       # 设备实际发的：i16，值可 >255（已补偿）
             + P.tu32(P.Tag.DROP_COUNT, 123456)
             + P.tu64(P.Tag.HOST_UNIX, 1790000000123)
-            + P.tf32(P.Tag.TEMP_C, 268.5)
             + P.tstr(P.Tag.WIFI_SSID, "灶台-A")
         )
         f = P.parse_tlv(payload)
         self.assertEqual(f[P.Tag.FLAME], 1)
         self.assertEqual(f[P.Tag.CFG_FPS], 15)
-        self.assertEqual(f[P.Tag.TEMP_RAW], -12)
+        self.assertEqual(f[P.Tag.TEMP_C], 260)
         self.assertEqual(f[P.Tag.DROP_COUNT], 123456)
         self.assertEqual(f[P.Tag.HOST_UNIX], 1790000000123)
-        self.assertAlmostEqual(f[P.Tag.TEMP_C], 268.5, places=4)
         self.assertEqual(f[P.Tag.WIFI_SSID], "灶台-A")
+
+    def test_f32_codec_still_works(self):
+        # F32 编解码能力保留，只是温度不再用它（设备上送 i16 的 temp_c）
+        f = P.parse_tlv(P.tf32(0x7F, 268.5))
+        self.assertAlmostEqual(f[0x7F], 268.5, places=4)
 
     def test_truncated_payload_is_safe(self):
         payload = P.tstr(P.Tag.MSG, "hello")[:-2]

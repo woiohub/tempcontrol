@@ -83,3 +83,4 @@ pysidedeploy.spec
 minimal_host/
 SensorMaterial/
 StoveVision*
+serialdata/

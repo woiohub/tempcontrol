@@ -66,7 +66,8 @@ enum {
     TAG_MODULE      = 0x0D,   /* 日志模块名 / 关火灶位（1=左 2=右 3=双） */
 
     /* 遥测（本节点只有温控串口，视频统计由摄像头节点上报） */
-    TAG_TEMP_RAW    = 0x10,   /* 温度原始值，单位由 TEMP_SRC 决定 */
+    TAG_TEMP_C      = 0x10,   /* 补偿后的真实温度，单位摄氏度（i16，整数） */
+    /* 0x11 保留：原「旧固件换算值 TEMP_C」号段，不再回收 */
     TAG_FLAME       = 0x12,   /* 模块 byte6 原值（实测恒 0，语义由上位机决定） */
     TAG_LEVEL       = 0x13,   /* 模块 byte2 原值：0x00 / 0x01 / 0x09 / 0x0E */
     TAG_RSSI        = 0x15,
@@ -77,8 +78,8 @@ enum {
     TAG_IP_ADDR     = 0x1D,
     TAG_UART_ERR    = 0x1F,
     TAG_HOST_UNIX   = 0x20,
-    TAG_TEMP_VALID  = 0x21,
-    TAG_TEMP_SRC    = 0x22,   /* 0=无 1=模块直给摄氏度 2=NTC ADC 原值 */
+    TAG_TEMP_VALID  = 0x21,   /* 0/1：本帧是否带有效温度（不做换算，仅有效性） */
+    /* 0x22 保留：原 TEMP_SRC（温度来源）号段，已随补偿下沉到设备而废弃 */
 
     /* 配置项（SET_CONFIG 可部分下发） */
     TAG_CFG_WIFI_SSID   = 0x30,

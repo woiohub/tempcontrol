@@ -46,11 +46,10 @@ void app_state_get(app_state_t *out)
     xSemaphoreGive(s_lock);
 }
 
-void app_state_set_temp(int16_t raw, uint8_t src, bool valid)
+void app_state_set_temp(int16_t temp_c, bool valid)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_st.temp_raw   = raw;
-    s_st.temp_src   = src;
+    s_st.temp_c     = temp_c;
     s_st.temp_valid = valid;
     xSemaphoreGive(s_lock);
 }

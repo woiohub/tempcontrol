@@ -96,10 +96,9 @@ class FakeDevice(threading.Thread):
                     seq += 1
                     if self.caps & 0x0001:          # 摄像头节点：只有帧率统计
                         body = P.tf32(P.Tag.FPS_ACTUAL, 8.0) + P.tu16(P.Tag.CFG_FPS, 15)
-                    else:                           # 温控节点：温度原始值 + 档位
+                    else:                           # 温控节点：补偿后的 temp_c + 档位
                         body = (P.tu8(P.Tag.TEMP_VALID, 1)
-                                + P.ti16(P.Tag.TEMP_RAW, 124)
-                                + P.tu8(P.Tag.TEMP_SRC, 1)
+                                + P.ti16(P.Tag.TEMP_C, 124)
                                 + P.tu8(P.Tag.LEVEL, P.LEVEL_MID))
                     s.sendall(P.build(P.MsgType.TELEMETRY, seq, body))
 
@@ -176,7 +175,8 @@ class ControlServerTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.hellos), 1, "上位机没上抛握手信息")
         self.assertEqual(self.hellos[0].get("fw_str"), "0.2.0")
         self.assertGreaterEqual(len(self.telemetry), 1, "上位机没收到遥测")
-        self.assertAlmostEqual(float(self.telemetry[0].get(P.Tag.TEMP_RAW)), 124.0, places=2)
+        self.assertAlmostEqual(float(self.telemetry[0].get(P.Tag.TEMP_C)), 124.0, places=2)
+        self.assertNotIn(0x22, self.telemetry[0], "遥测不应再带温度来源标记")
         self.assertEqual(self.conn_events[:1], [True], f"接入事件异常：{self.conn_events}")
 
     def test_second_heater_replaces_first(self):
@@ -218,9 +218,10 @@ class ControlServerTest(unittest.TestCase):
         roles = sorted(h.get("role") for h in self.hellos)
         self.assertEqual(roles, ["cam", "heater"], f"角色识别异常：{roles}")
 
-        # 温控遥测（温度原始值）进 telemetryReceived，摄像头遥测（帧率）进 camTelemetryReceived
+        # 温控遥测（补偿后的 temp_c）进 telemetryReceived，摄像头遥测（帧率）进 camTelemetryReceived
         self.assertGreaterEqual(len(self.telemetry), 1, "温控遥测未上抛")
-        self.assertIn(P.Tag.TEMP_RAW, self.telemetry[0], "温控遥测应带温度原始值")
+        self.assertIn(P.Tag.TEMP_C, self.telemetry[0], "温控遥测应带 temp_c")
+        self.assertNotIn(0x22, self.telemetry[0], "遥测不应再带 TEMP_SRC")
         self.assertNotIn(P.Tag.FPS_ACTUAL, self.telemetry[0], "摄像头字段不该混进温控遥测")
 
         self.assertGreaterEqual(len(self.cam_telemetry), 1, "摄像头遥测未上抛")

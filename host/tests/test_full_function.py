@@ -128,8 +128,9 @@ class FakeDevice:
                    + P.tstr(P.Tag.DEV_ID, self.name))
 
     def telemetry_temp(self, c: int = 88) -> None:
+        # 设备只发补偿后的 temp_c（i16），不再带 TEMP_RAW / TEMP_SRC（E-065）
         self._send(P.MsgType.TELEMETRY,
-                   P.tu16(P.Tag.TEMP_RAW, c) + P.tu8(P.Tag.TEMP_SRC, 1)
+                   P.ti16(P.Tag.TEMP_C, c)
                    + P.tu8(P.Tag.TEMP_VALID, 1) + P.tu8(P.Tag.LEVEL, 0x0E)
                    + P.tu8(P.Tag.FLAME, 0))
 
@@ -290,8 +291,11 @@ def t08() -> str:
             rows = list(csv.DictReader(f))
         need(rows, "CSV 没有数据行")
         cols = set(rows[0].keys())
-        for c in ("temp_c", "temp_valid", "fps_actual", "fps_configured", "t_local_iso8601"):
+        for c in ("temp_c", "fps_actual", "fps_configured", "t_local_iso8601"):
             need(c in cols, "CSV 缺列 %s" % c)
+        # 温度只保留 temp_c：temp_raw / temp_valid 都不再写入（E-065）
+        for c in ("temp_raw", "temp_valid"):
+            need(c not in cols, "CSV 仍残留温度列 %s" % c)
         need(any(r["temp_c"] for r in rows), "CSV 里没有温度值")
         need(any(r["fps_actual"] for r in rows), "CSV 里没有帧率值")
         return ("MP4 %d 帧 / %.2fs（实际 %.2fs），CSV %d 行含温度+帧率"
